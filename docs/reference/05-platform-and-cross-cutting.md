@@ -225,9 +225,10 @@ LIMIT 50;
 
 - **Why short codes.** The detail rule makes it impossible to record a password, token or address; the trade-off is that it cannot hold a
   human sentence. The README states the same rule.
-- **Why the database enforces append-only.** Application code could be changed to edit entries; the triggers are a second lock. The README
-  notes that the application's own database user can still drop the triggers; for stronger protection give it only `INSERT` and `SELECT`
-  on the table and run retention as a separate role. This is not done in the shipped compose file (the API uses the one database user).
+- **Why the database enforces append-only.** Application code could be changed to edit entries; the triggers are a second lock. The compose
+  stack connects the API as `auth_app` (AUTH-299, `deploy/db-roles.sql`), which does not own the table: it cannot drop or disable the
+  triggers, alter or truncate the table, or update an entry. It keeps `DELETE` because the retention job runs in the API, so **it can
+  still delete entries**; closing that needs retention to run under its own role or through a database function. A deployment not using the compose file must run the script itself.
 - **Open question: `ApiKey` actor type is unused.** `AuditActorType.ApiKey` exists and the README says the audit log has an "API key" actor,
   but `AuditActor` has no factory for it and no code records it. API-key admin events are recorded with the creating user as actor.
   **Unknown:** whether API-key calls (`POST /api/auth/apikeys/validate`) are meant to be audited later.
@@ -1009,7 +1010,7 @@ own retention), and expired `invitations` are not removed (decision 0012 keeps t
 | `--connection` argument of the migrate image | none | `Dockerfile` target `migrate` | The connection string the migration bundle uses |
 
 The full settings list is in [07 Configuration reference](07-configuration-reference.md). How settings reach the container: `deploy/docker-compose.yml`
-passes each as an environment variable from `deploy/.env` (for example `ConnectionStrings__AuthDb` is built from `POSTGRES_PASSWORD`).
+passes each as an environment variable from `deploy/.env` (for example the API's `ConnectionStrings__AuthDb` is built from `APP_DB_PASSWORD`, with the user `auth_app`).
 
 ### Failure modes and production debugging
 
@@ -1059,7 +1060,7 @@ passes each as an environment variable from `deploy/.env` (for example `Connecti
 3. **Fail-closed rate limiting tied to the database.** A missed migration or a database fault turns login, reset, resend, service token and token exchange into `503`. Review the deployment order (migrate before API) and the readiness probe.
 4. **Email delivery silent failure.** `Failed` rows are final, and bounces are invisible. Review alerts on the failed and oldest-pending gauges.
 5. **Unbounded table growth.** No cleanup for tokens and finished outbox rows; audit retention can be switched off. Review a retention policy before the tables reach production volume.
-6. **Audit append-only protection relies on triggers the application user can drop.** Review database roles (separate retention role, `INSERT`/`SELECT` only) if the log is a compliance record.
+6. **Audit append-only protection relies on triggers and database roles.** The compose stack runs the API without the right to change them (AUTH-299); check that other deployments do the same, and see the retention note under Audit log.
 
 ## Unknowns and assumptions to confirm
 

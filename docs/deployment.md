@@ -63,14 +63,14 @@ Log out and back in so the `docker` group applies, then check `docker compose ve
 `ufw` does not restrict them, which is why this stack publishes only 80 and 443 and nothing else: the database, the API and the web console
 are not reachable from outside at all.
 
-**3. Get the five small files and log in to the registry.** No source code and no `git` are needed on the server. Open the repository's
-**Releases** page, pick the version, and download the attached files: `docker-compose.yml`, `Caddyfile`, `env.example`, `backup.sh` and
+**3. Get the six small files and log in to the registry.** No source code and no `git` are needed on the server. Open the repository's
+**Releases** page, pick the version, and download the attached files: `docker-compose.yml`, `Caddyfile`, `db-roles.sql`, `env.example`, `backup.sh` and
 `check.sh` (and `docker-compose.tunnel.yml` if you will use a Cloudflare Tunnel, see below). (`env.example` is the repository's `.env.example`; GitHub does not keep a leading dot on an attachment's name.) Put them in one folder on
 the server, for example by copying them from your own computer:
 
 ```bash
 # on your computer, in the folder you downloaded them to
-scp docker-compose.yml Caddyfile env.example backup.sh check.sh ubuntu@your-server:~/authservice/
+scp docker-compose.yml Caddyfile db-roles.sql env.example backup.sh check.sh ubuntu@your-server:~/authservice/
 ```
 
 (Or on the server, if you have the GitHub command-line tool signed in: `gh release download v1.0.0 --repo ghazi1567/AuthService --dir ~/authservice`.)
@@ -99,6 +99,7 @@ Set `AUTHSERVICE_VERSION` to the release you downloaded the files from, without 
 
 ```bash
 openssl rand -base64 24   # POSTGRES_PASSWORD
+openssl rand -hex 24      # APP_DB_PASSWORD
 openssl rand -base64 32   # AUTH_KEY_ENCRYPTION_KEY
 ```
 
@@ -114,7 +115,7 @@ docker compose up -d
 docker compose ps
 ```
 
-The download takes a minute or two. Start order is automatic: the database, the migration job, the API, the web console, and then the proxy,
+The download takes a minute or two. Start order is automatic: the database, the migration job, the `db-roles` job, the API, the web console, and then the proxy,
 which asks Let's Encrypt for a certificate for each name. When `docker compose ps` shows `api`, `web` and `db` as `healthy` and `caddy` as
 `Up`, run the check script (from the server or from your own computer; it makes the same requests a visitor and a product would):
 
@@ -150,13 +151,14 @@ Run it once by hand now, and **try a restore before you need one**, into a scrat
 ```bash
 ./backup.sh
 docker compose exec -T db createdb -U auth restoretest
-docker compose exec -T db pg_restore -U auth -d restoretest --no-owner < backups/auth-<the file just written>.dump
+docker compose exec -T db pg_restore -U auth -d restoretest --no-owner --no-privileges < backups/auth-<the file just written>.dump
 docker compose exec -T db psql -U auth -d restoretest -c "select count(*) from users;"
 docker compose exec -T db dropdb -U auth restoretest
 ```
 
 To restore for real (the data is lost or damaged): `docker compose stop web api`, then `docker compose exec -T db dropdb -U auth auth`, `createdb -U auth
-auth`, `pg_restore -U auth -d auth --no-owner < <file>` the same way, then `docker compose start api web`. The dump does not contain
+auth`, `pg_restore -U auth -d auth --no-owner --no-privileges < <file>` the same way, then `docker compose run --rm db-roles` (a new database has
+none of the API role's rights) and `docker compose start api web`. The dump does not contain
 `AUTH_KEY_ENCRYPTION_KEY`: keep `.env` safe separately, or the restored signing keys cannot be read.
 
 **8. Updating.** Read the new release's notes, take a backup, change the version and pull:
@@ -169,7 +171,7 @@ docker compose up -d
 ./check.sh auth.example.com app.example.com
 ```
 
-If the release came with newer `docker-compose.yml` or `Caddyfile` attachments (the release notes say so), download them over the old ones first.
+If the release came with newer `docker-compose.yml`, `Caddyfile` or `db-roles.sql` attachments (the release notes say so), download them over the old ones first.
 The migration job runs first and the API waits for it; the console and API restart in a few seconds. People signed in to the console are signed out
 by the restart (see below).
 
@@ -179,6 +181,34 @@ broke the data, restore the backup you took before updating (step 7).
 
 **Day to day:** `docker compose logs -f api` (or `web`, `caddy`) shows what is happening; logs rotate by themselves (5 files of 10 MB per container).
 `docker compose restart web` restarts one part. The containers start again by themselves after a reboot.
+
+### Moving a running server to the restricted database role
+
+Releases before this one connect the API to the database as `auth`, which owns everything. From this one the API connects as `auth_app`,
+which can only read and write data. No data moves. Once, on the server:
+
+```bash
+cd ~/authservice
+./backup.sh
+cp docker-compose.yml docker-compose.yml.before     # keep the old one for a rollback
+```
+
+Then download the release's `docker-compose.yml` and `db-roles.sql` into the folder, over the old ones, and run:
+
+```bash
+printf '\nAPP_DB_PASSWORD=%s\n' "$(openssl rand -hex 24)" >> .env
+nano .env                                           # AUTHSERVICE_VERSION=<the new version>
+docker compose pull
+docker compose up -d
+docker compose logs db-roles                        # ends with COMMIT
+./check.sh auth.example.com app.example.com
+```
+
+If you use a Cloudflare Tunnel, take the new `docker-compose.tunnel.yml` as well.
+
+**Rollback:** `cp docker-compose.yml.before docker-compose.yml`, set the previous `AUTHSERVICE_VERSION`, then `docker compose pull && docker compose up -d
+--remove-orphans`. The API connects as `auth` again. The unused role does no harm; to remove it, run
+`docker compose exec db psql -U auth -d auth -c "DROP OWNED BY auth_app; DROP ROLE auth_app;"`.
 
 ### What the proxy and the stack do for you
 
@@ -196,6 +226,7 @@ broke the data, restore the backup you took before updating (step 7).
 | What you see | Look at |
 |---|---|
 | The browser says the connection is not private, or `docker compose logs caddy` shows the certificate was refused | DNS must point at this server (step 1), ports 80 and 443 must be open (step 2), and with Cloudflare the records must be **DNS only**. Fix it and `docker compose restart caddy`; Let's Encrypt limits repeated failures, so do not retry in a loop. |
+| `docker compose ps -a` shows `db-roles` exited with an error | `docker compose logs db-roles`. The API does not start until it succeeds. |
 | `docker compose ps` shows `migrate` exited with an error | `docker compose logs migrate`: usually the database password in `.env` does not match the existing database volume. |
 | `api` stays unhealthy | `docker compose logs api`: a missing `AUTH_KEY_ENCRYPTION_KEY` or a database that is not reachable. |
 | Sign-in answers "temporarily unavailable" | The rate-limit table is missing, so the migration did not run: `docker compose run --rm migrate`. |
@@ -348,13 +379,19 @@ The rate limits, token lifetimes and lockout rules have safe defaults; the READM
 
 ## First deployment
 
-1. **Create the database** and a user for it.
+1. **Create the database** and a user for it. This user owns the schema and runs the migrations.
 2. **Run the migrate job** against it, with the connection string as its only argument:
    ```
    docker run --rm authservice-migrate --connection "Host=...;Port=5432;Database=auth;Username=...;Password=..."
    ```
    On a platform, make it a one-off job or a release command that must succeed before the API starts. It is safe to run again: it
    applies only what is missing, and takes a database lock, so two runs at once take turns.
+   Then give the API its own, restricted user (`auth_app`), and repeat this after every migration. Run it as the schema owner, which
+   needs the `CREATEROLE` right:
+   ```
+   APP_DB_PASSWORD=... psql "host=... dbname=auth user=..." -v ON_ERROR_STOP=1 -f deploy/db-roles.sql
+   ```
+   The API's `ConnectionStrings__AuthDb` uses `Username=auth_app`; the migrate job keeps the owner.
 3. **Start the API** with the settings above. On first start it creates the first signing key and the Auth Service's own built-in
    product.
 4. **Check it:**
@@ -493,7 +530,7 @@ A release is a Git tag, and CI does the rest. Nothing is built or pushed from a 
 3. The **Publish images** workflow (`.github/workflows/publish-images.yml`) then runs, and each step needs the one before: it checks the tag is a
    semantic version on `main`; builds and runs the whole test suite; builds the API, web console and migration images for Intel and ARM and pushes
    them as `ghcr.io/ghazi1567/authservice-api`, `-web` and `-migrate` tagged with the version (and `latest` for a final release); starts the pushed
-   images with the release's own compose file and runs `check.sh` against them; and only then creates the GitHub release, with the five files a
+   images with the release's own compose file and runs `check.sh` against them; and only then creates the GitHub release, with the six files a
    server needs attached. A failure at any step creates no release. Images already pushed stay in the registry: fix the problem and tag the next
    patch version rather than reusing the tag.
 4. The first time, the registry packages are private to the repository, like the repository itself. A server logs in with a token that has only
