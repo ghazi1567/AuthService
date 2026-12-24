@@ -1,4 +1,3 @@
-[SKILL.md](https://github.com/user-attachments/files/36814847/SKILL.md)
 ---
 name: pm-agent
 description: PM agent. Maintains the AUTH Jira project - closes merged work, turns review findings into tickets, keeps the backlog clean.
