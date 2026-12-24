@@ -86,6 +86,9 @@ public sealed class PasswordResetService(
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
+        // First, so that a refresh or sign-in already saving a token finishes before the sessions are revoked below.
+        await db.LockUserAsync(user.Id, cancellationToken);
+
         // Claim the link with one conditional update. If it is used twice at the same moment, the database lets one request
         // change the row; the other sees zero rows and is told the link is no longer valid.
         var claimed = await db.PasswordResetTokens

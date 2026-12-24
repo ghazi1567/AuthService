@@ -298,7 +298,8 @@ Flow (`LoginService.LoginAsync`):
 6. Load memberships with `db.ListMembershipsAsync` (`src/AuthService.Api/Features/Accounts/MembershipSummary.cs`: all statuses, ordered by tenant name then id).
 7. If `AccountAccess.IsDisabled(...)`: audit `auth.login.failed` detail `account_disabled`, return `AccountDisabled` (403).
 8. If `email_verified_at` is null: audit `auth.login.failed` detail `email_not_verified`, return `EmailNotVerified` (403).
-9. `IdentityTokenService.CreateAccessToken(user.Id, now)` and `CreateRefreshToken(user.Id, now)` (new family). Add the refresh token row, record `auth.login.succeeded`, `SaveChangesAsync`.
+9. Begin a transaction, lock the user row (`LockUserAsync`, see [Refresh tokens](#refresh-tokens)) and read `password_hash` again. If it is no longer the one checked in step 4, the password was reset in the meantime: record `auth.login.failed` detail `password_changed`, commit and return `InvalidCredentials`. The attempt is not counted towards a lock.
+10. `IdentityTokenService.CreateAccessToken(user.Id, now)` and `CreateRefreshToken(user.Id, now)` (new family). Add the refresh token row, record `auth.login.succeeded`, `SaveChangesAsync`, commit.
 
 Data:
 
@@ -338,8 +339,8 @@ What the caller sees:
 
 Logged, audited and counted:
 
-- Audit `auth.login.succeeded`; `auth.login.failed` with `detail` one of `wrong_password`, `unknown_account`, `account_locked`, `account_disabled`, `email_not_verified`. `auth.account.locked` when a lock starts.
-- Metric `auth_login_failures_total{reason="..."}` with the same five reason words (`AuthMetrics.RecordLoginFailure`).
+- Audit `auth.login.succeeded`; `auth.login.failed` with `detail` one of `wrong_password`, `unknown_account`, `account_locked`, `account_disabled`, `email_not_verified`, `password_changed`. `auth.account.locked` when a lock starts.
+- Metric `auth_login_failures_total{reason="..."}` with the same six reason words (`AuthMetrics.RecordLoginFailure`).
 - No log line for an ordinary failure. The lockout writes a warning (section 4).
 
 Edge cases and half-states:
@@ -485,6 +486,7 @@ Rules:
 - A person whose every membership is disabled gets 403 `account_disabled`, so removing someone's access also ends their ability to renew a session.
 - Refresh does not check the email-verified flag or the lock (`locked_until`).
 - Revocation: logout revokes the family (section 6); a password reset revokes every token of the person (section 8).
+- Ending sessions also ends one that is being created (AUTH-288). Every flow that issues or revokes a refresh token locks the person's row first, so a reset, logout or replay waits for a refresh or sign-in in progress and then revokes its token too (`SessionRevocationRaceTests`).
 - The refresh endpoint is not rate limited.
 
 ### How it is implemented
@@ -496,12 +498,21 @@ Rules:
 Flow (`RefreshService.RefreshAsync`):
 
 1. Hash the token (`IdentityTokenService.Hash`, which calls `SecretToken.Hash`) and find the row by `token_hash`. None gives `InvalidRefreshToken`.
-2. If `revoked_at` is set: `RevokeFamilyAsync` (`db.RevokeRefreshTokenFamilyAsync` in `src/AuthService.Api/Tokens/RefreshTokenExtensions.cs`), `RecordReuseAsync` (audit `auth.refresh_token.reuse_detected`, actor `User`), return `InvalidRefreshToken`.
+2. If `revoked_at` is set: begin a transaction, lock the user row (skipped when the family has no unrevoked token left, `HasUnrevokedRefreshTokenAsync`), `EndReusedFamilyAsync` (`db.RevokeRefreshTokenFamilyAsync` in `src/AuthService.Api/Tokens/RefreshTokenExtensions.cs`, and audit `auth.refresh_token.reuse_detected`, actor `User`), commit, return `InvalidRefreshToken`.
 3. If `expires_at <= now`: return `InvalidRefreshToken` (family is not revoked, nothing is audited).
 4. Load the person's membership statuses. If `AccountAccess.IsDisabled(...)`: return `AccountDisabled`. The token is left untouched.
-5. Begin a transaction and claim the token with one conditional `UPDATE ... SET revoked_at = now WHERE id = ... AND revoked_at IS NULL`. If zero rows changed (a concurrent request won), roll back, revoke the family, audit reuse, return `InvalidRefreshToken`.
+5. Begin a transaction, lock the user row and claim the token with one conditional `UPDATE ... SET revoked_at = now WHERE id = ... AND revoked_at IS NULL`. If zero rows changed (a concurrent request, a reset or a logout got there first), revoke the family and audit reuse in the same transaction, commit, return `InvalidRefreshToken`.
 6. `tokens.CreateRefreshToken(userId, familyId, now)`, add it, `SaveChangesAsync`, commit.
 7. `tokens.CreateAccessToken(userId, now)` and return.
+
+**Lock order (AUTH-288).** `LockUserAsync` runs `SELECT 1 FROM users WHERE id = ... FOR NO KEY UPDATE`. It is taken before any other row lock by the four flows below, and each takes only one user's lock, so they cannot deadlock with each other. A new flow that issues or revokes refresh tokens must do the same. `NO KEY` does not block inserts that only reference the user (a new reset link, for example).
+
+| Flow | Locks, in order |
+|---|---|
+| Sign-in | user row, then inserts the refresh token |
+| Refresh, and replay of a spent token | user row, then the family's refresh token rows |
+| Logout | user row, then the family's refresh token rows |
+| Password reset | user row, then the reset link, the person's refresh token rows and their other reset links |
 
 Data: `refresh_tokens` (entity `RefreshToken`): `id`, `user_id` (FK to `users`, restrict), `family_id` (indexed), `token_hash` (unique index), `created_at`, `expires_at`, `revoked_at`. States: live (`revoked_at` null and `expires_at` in the future), spent (revoked by rotation), revoked (logout, reuse, password reset), expired.
 
@@ -589,7 +600,7 @@ Flow:
 
 1. Endpoint returns 400 for a blank token.
 2. `LogoutService.LogoutAsync` hashes the token and looks up its `family_id`. If unknown, it returns.
-3. `db.RevokeRefreshTokenFamilyAsync(familyId, now)` sets `revoked_at` on every token of the family where it was null.
+3. If the family has no unrevoked token left, it returns (`HasUnrevokedRefreshTokenAsync`). Otherwise, in one transaction: lock the user row (see [Refresh tokens](#refresh-tokens)), then `db.RevokeRefreshTokenFamilyAsync(familyId, now)` sets `revoked_at` on every token of the family where it was null.
 
 Data: `refresh_tokens.revoked_at`, `refresh_tokens.family_id`.
 
@@ -735,7 +746,7 @@ Reset flow (`ResetAsync`):
 1. Endpoint validates `Token` present and `PasswordPolicy.Validate(newPassword)`. Failure gives 400 and nothing is consumed.
 2. Hash the token, look it up. Unknown, `used_at` set or `expires_at <= now` gives `InvalidOrExpired`.
 3. Load the user and compute the new hash **before** the transaction (the hash is slow).
-4. Begin a transaction. Claim the link with one conditional `UPDATE ... WHERE used_at IS NULL AND expires_at > now`; zero rows gives `InvalidOrExpired` (simultaneous use of the same link).
+4. Begin a transaction and lock the user row (see [Refresh tokens](#refresh-tokens)). Claim the link with one conditional `UPDATE ... WHERE used_at IS NULL AND expires_at > now`; zero rows gives `InvalidOrExpired` (simultaneous use of the same link).
 5. Set `password_hash`, `failed_login_count = 0`, `locked_until = null`. Record `auth.password_reset.completed`. `SaveChangesAsync`.
 6. `RevokeAllRefreshTokensAsync(user.Id, now)`; mark other unused reset tokens used; commit.
 7. Log information: "Password reset completed for account {UserId}; all its sessions were revoked."
