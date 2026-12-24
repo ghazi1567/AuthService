@@ -63,7 +63,9 @@ public static class ConsoleEndpoints
             $"/api/auth/tenants/me/members/{membershipId}", new SetMemberStatusRequest(status), opened.Console!.Token, context.RequestAborted);
         if (result.IsSuccess)
         {
-            return Results.Redirect($"{members}?notice={(status == "Active" ? "enabled" : "disabled")}&m={membershipId}");
+            // Enabling someone who never accepted their invitation leaves them Invited, and the page has to say so.
+            var notice = status == "Disabled" ? "disabled" : result.Value!.Status == "Invited" ? "reinvited" : "enabled";
+            return Results.Redirect($"{members}?notice={notice}&m={membershipId}");
         }
 
         var problem = result.Problem!;

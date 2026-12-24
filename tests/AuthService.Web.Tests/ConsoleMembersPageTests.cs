@@ -246,6 +246,28 @@ public sealed class ConsoleMembersPageTests
         (await client.GetStringAsync(Where(posted), Token)).ShouldContain("Lena Fischer is enabled");
     }
 
+    [Fact]
+    public async Task TEN07_EnablingSomeoneWhoNeverAcceptedSaysTheyAreInvitedAgain()
+    {
+        var api = Api();
+        api.StatusResponse = () => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                $$"""{"membershipId":"{{Lena}}","email":"lena@acme.com","displayName":"Lena Fischer","status":"Invited","roles":[],"applications":[],"createdAt":"2026-08-01T10:00:00Z"}""",
+                Encoding.UTF8, "application/json"),
+        };
+        await using var factory = new WebAppFactory(api);
+        using var client = await SignedInAsync(factory);
+        var list = await client.GetStringAsync(MembersPath, Token);
+
+        var posted = await WebForms.PostPlainFormAsync(client, list, $"/members/{Lena}/status");
+
+        Where(posted).ShouldBe($"{MembersPath}?notice=reinvited&m={Lena}");
+        var html = await client.GetStringAsync(Where(posted), Token);
+        html.ShouldContain("Lena Fischer is invited again");
+        html.ShouldNotContain("They can sign in again.");
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.Conflict, "last_owner", "last_owner", "Acme Ltd needs at least one Owner. Make someone else an Owner first.")]
     [InlineData(HttpStatusCode.Forbidden, "owner_role_restricted", "owner_role_restricted", "Only an Owner can disable an Owner.")]

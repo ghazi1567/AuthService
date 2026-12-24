@@ -186,7 +186,7 @@ Member states (`MembershipStatus`, stored as text in `tenant_memberships.status`
 | State | Meaning | How it is reached |
 |---|---|---|
 | `Invited` | The person has been invited and has not accepted. Holds roles and optional seats. | Invitation (`InviteUserService`). |
-| `Active` | A working member. | Created `Active` for an Owner; or by accepting an invitation; or by enabling a Disabled one. |
+| `Active` | A working member. | Created `Active` for an Owner; or by accepting an invitation; or by enabling a Disabled one who had accepted. |
 | `Disabled` | Access removed. Roles, product access rows and history stay. | `PATCH` with `Disabled`. |
 
 Rules:
@@ -198,10 +198,13 @@ Rules:
 - **Only this tenant's membership changes.** The same person's memberships elsewhere are untouched.
 - **Only the status changes.** Roles, access rows and history stay, so enabling restores the member as they were.
 - **An Invited person cannot be enabled** (`409` `membership_invited`: "They become Active by accepting it."). They can be disabled,
-  which also withdraws the invitation but keeps the membership; to take an invitation back cleanly use `DELETE .../invitations/{membershipId}` (see Invitations).
+  which stops the link working but keeps the membership; to take an invitation back cleanly use `DELETE .../invitations/{membershipId}` (see Invitations).
+- **Enabling someone who never accepted makes them `Invited` again, not `Active`** (AUTH-295), and the response says so. They get no
+  access until they accept. An unexpired link works again; an expired one needs a resend. "Never accepted" means the membership has an
+  invitation and none has `used_at` set. A membership with no invitation (an Owner created with the organisation) counts as accepted.
 - **Disabling frees seats.** A Disabled member's `application_access` rows stay but are not counted
   (`SeatsUsedAsync` counts Active memberships and Invited ones whose invitation has not expired; see Invitations).
-- **Enabling re-checks seats.** For every product the member has access to, the subscription row is locked and, if the subscription
+- **Enabling re-checks seats** (except back to an expired invitation, which holds none). For every product the member has access to, the subscription row is locked and, if the subscription
   has a `max_seats` limit and the seats used already equal or exceed it, the answer is `409` `no_seat_available` naming the products,
   and the member stays Disabled. A subscription that is missing or unlimited is skipped.
 - **A tenant keeps an Owner.** Changing the status of an Owner, in either direction and from any state (Active, Invited, Disabled), needs
@@ -247,22 +250,26 @@ Flow of `SetStatusAsync`:
 6. If the member holds the Owner role, whatever their current state and whichever direction, require the caller to be an Active Owner
    (`IsActiveOwnerAsync`; `OwnerRoleRestricted` otherwise). Then, to `Disabled` an *Active* Owner, require another Active Owner
    (`WouldLeaveNoOwner` otherwise).
-7. To `Active`: lock each of the member's products' subscription rows in `application_id` order (`FOR UPDATE`, so two re-enablements
+7. To `Active`: read the membership's invitations; if there is one and none was used, the new status is `Invited`, and if it has also
+   expired the seat check is skipped. Otherwise lock each of the member's products' subscription rows in `application_id` order (`FOR UPDATE`, so two re-enablements
    cannot deadlock) and compare `SeatsUsedAsync` with `max_seats`; collect full products into `NoSeatAvailable`.
-8. Set `membership.Status`, `audit.Record(MemberDisabled | MemberEnabled, AuditActor.User(caller), tenantId, membershipId)`, save, commit.
+8. Set `membership.Status` (`Disabled`, `Active` or `Invited`), `audit.Record(MemberDisabled | MemberEnabled, AuditActor.User(caller), tenantId, membershipId)`, save, commit.
 9. Reload and return the `MemberItem`.
 
 States and transitions:
 
 ```
-Invited --accept invitation--> Active <--PATCH Active--> Disabled
-   |                                                        ^
-   +-------------------PATCH Disabled-----------------------+
+Invited --accept invitation--> Active <--PATCH Active (had accepted)--> Disabled
+   |                                                                      ^  |
+   +-------------------PATCH Disabled-------------------------------------+  |
+   ^                                                                         |
+   +-------------------PATCH Active (never accepted)-------------------------+
 (Invited --PATCH Active--> refused 409 membership_invited)
 ```
 
 Data: `tenant_memberships`, `users` (email, display name, joined for the list), `membership_roles` + `roles` (role names),
-`application_access` + `applications` (product keys), `subscriptions` (seat check), `audit_entries`.
+`application_access` + `applications` (product keys), `invitations` (whether they accepted), `subscriptions` (seat check), `audit_entries`.
+Migration `AcceptInvitationsOfActiveMembers` marked the unused invitations of members who were already `Active` as used.
 
 Libraries and services: ASP.NET Core minimal APIs, EF Core with Npgsql (row locks through raw `FOR UPDATE` SQL). No external service.
 
@@ -297,8 +304,6 @@ Edge cases and half-states:
 
 - **Expired invitations hold no seat** (AUTH-269, decision 0012). The seat query leaves out an Invited member whose invitation has
   expired, with no worker involved; resending takes the seat back (`409` `no_seat_available` if the product is full by then).
-- **Enable of a person who was once Invited and then disabled is allowed** (`Disabled` to `Active`) even though they never accepted.
-  See open questions.
 - **Role changes and token lifetime.** A disabled member's tokens work until they expire. The console also caches the tenant-admin
   token (`ConsoleTokenCache`, renewed one minute before expiry), so a person can still see console pages for up to about 14 minutes.
 
@@ -340,10 +345,9 @@ WHERE tenant_id = '<tenant>' AND action IN ('auth.membership.disabled','auth.mem
 - **Fixed (AUTH-266):** the Owner check used to run only when disabling an Active Owner, so a caller with `members.manage` at `Full` who
   was **not** an Owner could re-enable a Disabled Owner or disable an Invited one. It now runs for every status change of an Owner (test
   `TEN07_OnlyAnActiveOwnerCanBringADisabledOwnerBackOrSwitchOffAnInvitedOne`).
-- **Inconsistent (finding):** a membership that was Invited, then disabled, can be enabled to `Active` without the person ever
-  accepting. For a person who is new to the platform this creates an Active membership for a user with no password. They can still
-  reach a password through password reset, which does not look at memberships (`PasswordResetService.RequestAsync`). **Unknown:** whether
-  this is intended; `MembersService.SetStatusAsync` and the README ("an invitation can be withdrawn by disabling it") do not say.
+- **Fixed (AUTH-295):** a membership that was Invited, then disabled, could be enabled to `Active` without the person ever accepting.
+  It now returns to `Invited` (tests `TEN07_AnInvitedPersonWhoIsDisabledAndEnabledIsInvitedAgainAndHasNoAccessUntilTheyAccept`,
+  `TEN07_EnablingAnInvitationBackNeedsASeatOnlyWhileTheInvitationCanStillBeAccepted`).
 - `last_owner` is enforced in code only. There is no database constraint, so manual SQL can leave a tenant with no Owner.
 - Page size for the console (200 x 50) is a code constant in `AuthApiClient`.
 
@@ -574,8 +578,8 @@ SELECT email, password_hash IS NULL AS no_password, email_verified_at FROM users
 - **Fixed (AUTH-269, decision 0012):** an expired invitation no longer holds a seat (the seat count leaves it out; resending takes the seat
   back), and `DELETE .../invitations/{membershipId}` withdraws a pending one. The list still shows expired rows, because they can be sent again.
 - **Inconsistent:** the invitation `ApplicationIds` limit (20) and role limit (10) are code constants with no setting.
-- **Unknown:** what happens to a seat, role and invitation when the invited person is later disabled and the tenant re-enables them
-  (see Memberships section). No test covers it.
+- An invited person who is disabled and then enabled is `Invited` again, with the same roles, seats and invitation (AUTH-295, see the
+  Memberships section).
 
 ---
 
@@ -1126,8 +1130,6 @@ WHERE x.tenant_id = '<tenant>' AND x.application_id = '<application>' ORDER BY u
 - **Assumption (confirm):** the web console never needs more than 10,000 rows per list (`AuthApiClient.GetAllAsync`: 200 x 50).
 - **Assumption (confirm):** "only an Owner changes Owners" was meant to cover enabling a Disabled Owner and disabling an Invited Owner
   (`MembersService.SetStatusAsync` checks Owners only when disabling an Active one).
-- **Unknown:** whether enabling a membership that was Invited and then disabled (so the person never accepted) is intended. Settled by
-  the owner's decision; code in `MembersService.SetStatusAsync`.
 - **Assumption (confirm):** a no-op role update (same name) being audited as `auth.role.updated` is intended.
 - **Unknown:** behaviour of an invited, never-accepted person who has set a password through password reset (the accept link then
   demands a login). Derived from code; no test found.

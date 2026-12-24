@@ -114,6 +114,7 @@ public sealed class MembersService(AuthDbContext db, AuditLog audit, TimeProvide
             return new SetMemberStatusResult.OwnerRoleRestricted();
         }
 
+        var newStatus = status;
         if (status == MembershipStatus.Disabled)
         {
             if (targetIsOwner && membership.Status == MembershipStatus.Active)
@@ -134,6 +135,21 @@ public sealed class MembersService(AuthDbContext db, AuditLog audit, TimeProvide
         }
         else
         {
+            // Only accepting makes a person Active (AUTH-295). Enabling someone who never did puts the invitation back instead.
+            var invitations = await db.Invitations.AsNoTracking()
+                .Where(invitation => invitation.TenantId == tenantId && invitation.MembershipId == membershipId)
+                .Select(invitation => new { invitation.UsedAt, invitation.ExpiresAt })
+                .ToListAsync(cancellationToken);
+            var holdsSeat = true;
+            if (invitations.Count > 0 && invitations.All(invitation => invitation.UsedAt is null))
+            {
+                newStatus = MembershipStatus.Invited;
+
+                // An expired invitation holds no seat (see SeatHolders); resending it is what takes the seat again.
+                var now = timeProvider.GetUtcNow();
+                holdsSeat = !invitations.Any(invitation => invitation.ExpiresAt <= now);
+            }
+
             // Re-enabling puts the member's seats back in use, so every product they have access to is checked against its limit,
             // under the same row lock grants take. Locked in a fixed order so two re-enablements cannot wait on each other.
             var applicationIds = await db.ApplicationAccess
@@ -143,7 +159,7 @@ public sealed class MembersService(AuthDbContext db, AuditLog audit, TimeProvide
                 .ToListAsync(cancellationToken);
 
             var full = new List<string>();
-            foreach (var applicationId in applicationIds)
+            foreach (var applicationId in holdsSeat ? applicationIds : [])
             {
                 var subscription = await db.Subscriptions
                     .FromSqlInterpolated($"SELECT * FROM subscriptions WHERE tenant_id = {tenantId} AND application_id = {applicationId} FOR UPDATE")
@@ -170,7 +186,7 @@ public sealed class MembersService(AuthDbContext db, AuditLog audit, TimeProvide
         }
 
         // Only the status changes. Roles, access and history stay, so enabling again restores the member as they were.
-        membership.Status = status;
+        membership.Status = newStatus;
         audit.Record(
             status == MembershipStatus.Disabled ? AuditActions.MemberDisabled : AuditActions.MemberEnabled,
             AuditActor.User(callerUserId), tenantId, membershipId.ToString());
