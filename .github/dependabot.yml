@@ -1,0 +1,63 @@
+# Proposes updates once a week, as pull requests that go through the same checks and review as any change.
+version: 2
+updates:
+  # Versions are pinned in Directory.Packages.props.
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # Released together for one .NET version, so they are updated together.
+      dotnet:
+        patterns:
+          - "Microsoft.AspNetCore*"
+          - "Microsoft.Bcl*"
+          - "Microsoft.EntityFrameworkCore*"
+          - "Microsoft.Extensions*"
+          - "Npgsql*"
+          - "EFCore*"
+          - "dotnet-ef"
+      identity-model:
+        patterns:
+          - "Microsoft.IdentityModel*"
+      testing:
+        patterns:
+          - "xunit*"
+          - "Microsoft.NET.Test.Sdk"
+          - "Testcontainers*"
+    ignore:
+      # A new major version of these means a new .NET version, which is a decision, not an update.
+      - dependency-name: "Microsoft.AspNetCore*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.EntityFrameworkCore*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.Extensions*"
+        update-types: ["version-update:semver-major"]
+      # 3.x needs a test platform that xunit.v3 3.2.2 does not ship (see Directory.Packages.props).
+      - dependency-name: "GitHubActionsTestLogger"
+        update-types: ["version-update:semver-major"]
+
+  # Actions are pinned to a commit, with the version in a comment. Dependabot updates both.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  # The base images of the Dockerfile.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "dotnet/*"
+        update-types: ["version-update:semver-major"]
+
+  # The images the compose stack runs.
+  - package-ecosystem: docker-compose
+    directory: /deploy
+    schedule:
+      interval: weekly
+    ignore:
+      # A new PostgreSQL major version cannot read the old data folder (docs/decisions/0001 pins 17).
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
