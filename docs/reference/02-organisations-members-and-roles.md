@@ -196,14 +196,16 @@ Rules:
   `MemberStatusValidator.TryRead`).
 - **Setting the status a member already has changes nothing** and returns `200` with the member.
 - **Only this tenant's membership changes.** The same person's memberships elsewhere are untouched.
-- **Only the status changes.** Roles, access rows and history stay, so enabling restores the member as they were.
+- **Only the status changes.** Roles, access rows and history stay, so enabling restores an accepted member as they were.
 - **Enabling someone who never accepted returns them to `Invited`** (AUTH-295), with `200` and `status: "Invited"`. "Never accepted" means
   the membership's invitation is still unused (`invitations.used_at` is null). A membership with no invitation (an Owner created with the
   organisation) has nothing to accept. Disabling an *Active* member marks any unused invitation used, so someone who was Active counts as
   accepted and their old link stops working. The link of a never-accepted invitation is refused while Disabled and works again after
   enabling, if it has not expired.
 - **An Invited person cannot be enabled** (`409` `membership_invited`: "They become Active by accepting it."). They can be disabled,
-  which also withdraws the invitation but keeps the membership; to take an invitation back cleanly use `DELETE .../invitations/{membershipId}` (see Invitations).
+  which only blocks the link while they are Disabled: it does not withdraw the invitation. To withdraw it use
+  `DELETE .../invitations/{membershipId}` (see Invitations), which answers `409` `invitation_not_pending` while they are Disabled, so
+  enable them first.
 - **Disabling frees seats.** A Disabled member's `application_access` rows stay but are not counted
   (`SeatsUsedAsync` counts Active memberships and Invited ones whose invitation has not expired; see Invitations).
 - **Enabling re-checks seats** (not for a never-accepted invitation that has expired, which holds no seat; resending checks it). For every product the member has access to, the subscription row is locked and, if the subscription

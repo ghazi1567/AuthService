@@ -1033,7 +1033,7 @@ whose subscription is Suspended or Cancelled, and one the tenant never used, is 
 - **A person who already has an account** must be **logged in as the invited email** (send their identity token): not logged in is
   **401** `login_required`, a different account **403** `wrong_account`, and a password in the body is **400**, since accepting
   never sets or changes one. A mistake does not use up the link. Their memberships in other tenants are untouched.
-- An unknown, expired (after 7 days), already used or withdrawn (membership disabled) link is always **410**
+- An unknown, expired (after 7 days), already used or withdrawn link, or one whose membership is disabled, is always **410**
   `invitation_invalid`, and two simultaneous acceptances succeed only once. Accepting makes the membership **Active**.
 - Inviting and accepting are audit-logged (`auth.invitation.sent` / `accepted`, with the membership id).
 
@@ -1069,13 +1069,17 @@ exist, is always **404**.
 - **`PATCH /api/auth/tenants/me/members/{membershipId}`** (needs `members.manage`, Full) with `{"status": "Disabled"}` or
   `{"status": "Active"}`. Anything else is **400**; setting the status a member already has is a no-op.
   - **Only this tenant's membership changes.** The same person's memberships elsewhere are untouched, and their roles, product
-    access and history are all kept, so enabling restores them as they were. A disabled member cannot exchange a token for this
+    access and history are all kept, so enabling restores an accepted member as they were. A disabled member cannot exchange a token for this
     tenant (the next exchange is refused); tokens already issued run out within 15 minutes.
   - **Disabling frees their seats** in every product at once (a Disabled member's access row stays but uses no seat).
-  - **Enabling re-checks every product they have access to against its seat limit.** If any has no free seat the answer is **409**
+  - **Enabling someone who never accepted their invitation returns them to Invited** (**200** with `status: "Invited"`), not Active.
+  - **Enabling re-checks every product they have access to against its seat limit** (except for a never-accepted invitation that has
+    expired, which holds no seat; sending it again does the check). If any has no free seat the answer is **409**
     `no_seat_available`, naming the product(s), and the member stays Disabled. Free a seat or raise the limit, then try again.
-  - An **Invited** person becomes Active by accepting the invitation, not by being enabled (**409** `membership_invited`), but an
-    invitation can be withdrawn by disabling it.
+  - An **Invited** person becomes Active by accepting the invitation, not by being enabled (**409** `membership_invited`). Disabling
+    one only blocks the link while they are Disabled: enabling them again makes the same link work, if it has not expired. To withdraw
+    an invitation for good use `DELETE .../invitations/{membershipId}`, which needs the membership to be Invited (**409**
+    `invitation_not_pending` while Disabled, so enable first).
   - **Owners are protected, as with roles:** only an Owner can disable an Owner (**403** `owner_role_restricted`), and the last
     active Owner cannot be disabled (**409** `last_owner`).
   - Audit-logged (`auth.membership.disabled` / `enabled`, with the membership id).
