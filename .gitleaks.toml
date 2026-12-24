@@ -1,0 +1,15 @@
+title = "AuthService"
+
+[extend]
+useDefault = true
+
+# Made-up link tokens in the console's page tests. Matched by exact value, so a real secret in the same files is still found.
+[[allowlists]]
+description = "Fake link tokens in tests"
+regexTarget = "secret"
+regexes = [
+  '''^tok_7f3a9c1e5b2d4a68$''',
+  '''^lnk_0e5a7c3b91d64f28$''',
+  '''^inv_91c4e7a02f5b6d38$''',
+  '''^rst_4b8d1f6a93c7e205$''',
+]
