@@ -126,7 +126,10 @@ public sealed class LinkTokenSecurityTests
             "signup",
             new Dictionary<string, string>
             {
-                ["signup-name"] = "Anna", ["signup-organisation"] = "Acme", ["signup-email"] = "anna", ["signup-password"] = password,
+                ["signup-name"] = "Anna",
+                ["signup-organisation"] = "Acme",
+                ["signup-email"] = "anna",
+                ["signup-password"] = password,
             });
         var login = await WebForms.PostLoginAsync(client, "anna@acme.com", password);
 

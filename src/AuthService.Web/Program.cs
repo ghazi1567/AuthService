@@ -54,7 +54,7 @@ var app = builder.Build();
 // report a disposed service provider instead of the reason (AUTH-285).
 _ = app.Services.GetRequiredService<IOptions<AuthApiOptions>>().Value;
 
-var proxy =app.Services.GetRequiredService<IOptions<ProxyOptions>>().Value;
+var proxy = app.Services.GetRequiredService<IOptions<ProxyOptions>>().Value;
 if (proxy.Problems().ToList() is { Count: > 0 } proxyProblems)
 {
     throw new InvalidOperationException(string.Join(" ", proxyProblems));
