@@ -57,7 +57,7 @@ Rules that matter:
 - Containers listen on port 8080 (the .NET default for containers, per the `Dockerfile` comments). Only the proxy publishes ports.
 - **Startup checks.** The API stops at startup, with an exception that names the setting, for: a missing connection string, a missing or
   malformed key-encryption key (outside Development and Testing), a missing or unsupported email provider, an incomplete Brevo setup, a bad
-  `Auth:Proxy`, `Observability:AllowedNetworks` or `Auth:RateLimit` value. The web console stops for a missing or malformed
+  `Auth:Proxy`, `Observability:AllowedNetworks` or `Auth:RateLimit` value, or a rate limit or window below 1. The web console stops for a missing or malformed
   `AuthService:Api:BaseUrl`, a bad `AuthService:Proxy`, or a bad `AuthService:Session` value. Most other numeric settings are **not validated**, so
   a nonsense value (zero, negative) is accepted silently.
 
@@ -163,23 +163,24 @@ Bound to `Auth:Webhooks` (`WebhookOptions`). Webhooks tell a product about subsc
 
 ## Rate limits
 
-The five policies and their behaviour are explained in [05](05-platform-and-cross-cutting.md#rate-limiting). The per-policy limits are not validated: a limit of
-0 or less refuses every request to that endpoint.
+The five policies and their behaviour are explained in [05](05-platform-and-cross-cutting.md#rate-limiting). Every per-policy limit and
+window must be at least 1; anything lower stops startup with, for example, `Auth:LoginProtection:IpLimit is 0, which must be at least 1.`
+"One IP" below means one IPv4 address, or one IPv6 /64.
 
 | Setting (colon / environment) | Default | Required | What it controls and what changes if it differs | Danger |
 |---|---|---|---|---|
 | `Auth:RateLimit:Store` / `Auth__RateLimit__Store` | `Postgres` | No. Any other value, **including blank**, stops startup: `Auth:RateLimit:Store is '<x>', which must be 'Postgres' or 'Memory'.` | `Postgres`: counters in `rate_limit_counters`, shared by every instance. `Memory`: per process (development, tests, one instance). `appsettings.Development.json` sets `Memory` | With `Memory` and several instances each limit is multiplied by the number of instances, and a restart clears counts. With `Postgres`, a missing table or database fault makes limited endpoints answer `503` |
 | `Auth:RateLimit:CleanupSeconds` | `60` | No. Less than 1 stops startup: `Auth:RateLimit:CleanupSeconds must be at least 1.` | How often expired counters are removed (kept one minute past their window) | |
-| `Auth:LoginProtection:IpLimit` | `20` | No | `POST /api/auth/login` requests one IP may make per window, across all accounts | Large values disable the per-IP protection (the tests use 1000) |
-| `Auth:LoginProtection:IpWindowMinutes` | `1` | No | Window for the login limit | |
-| `Auth:PasswordReset:IpLimit` | `10` | No | Requests one IP may make to forgot and reset (one shared counter) per window | |
-| `Auth:PasswordReset:IpWindowMinutes` | `10` | No | Window for the reset limit | |
-| `Auth:Applications:TokenIpLimit` | `60` | No | `POST /api/auth/token` requests one IP may make per window, across all products | |
-| `Auth:Applications:TokenIpWindowMinutes` | `1` | No | Window for the service-token limit | |
-| `Auth:TokenExchange:UserLimit` | `30` | No | Token exchanges one signed-in person may make per window | A looping client could starve the database if set very high |
-| `Auth:TokenExchange:UserWindowMinutes` | `1` | No | Window for the exchange limit | |
-| `Auth:EmailVerification:ResendIpLimit` | `10` | No | Verification-resend requests one IP may make per window | |
-| `Auth:EmailVerification:ResendIpWindowMinutes` | `10` | No | Window for the resend limit | |
+| `Auth:LoginProtection:IpLimit` | `20` | No. Less than 1 stops startup | `POST /api/auth/login` requests one IP may make per window, across all accounts | Large values disable the per-IP protection (the tests use 1000) |
+| `Auth:LoginProtection:IpWindowMinutes` | `1` | No. Less than 1 stops startup | Window for the login limit | |
+| `Auth:PasswordReset:IpLimit` | `10` | No. Less than 1 stops startup | Requests one IP may make to forgot and reset (one shared counter) per window | |
+| `Auth:PasswordReset:IpWindowMinutes` | `10` | No. Less than 1 stops startup | Window for the reset limit | |
+| `Auth:Applications:TokenIpLimit` | `60` | No. Less than 1 stops startup | `POST /api/auth/token` requests one IP may make per window, across all products | |
+| `Auth:Applications:TokenIpWindowMinutes` | `1` | No. Less than 1 stops startup | Window for the service-token limit | |
+| `Auth:TokenExchange:UserLimit` | `30` | No. Less than 1 stops startup | Token exchanges one signed-in person may make per window | A looping client could starve the database if set very high |
+| `Auth:TokenExchange:UserWindowMinutes` | `1` | No. Less than 1 stops startup | Window for the exchange limit | |
+| `Auth:EmailVerification:ResendIpLimit` | `10` | No. Less than 1 stops startup | Verification-resend requests one IP may make per window | |
+| `Auth:EmailVerification:ResendIpWindowMinutes` | `10` | No. Less than 1 stops startup | Window for the resend limit | |
 
 ---
 
@@ -343,7 +344,7 @@ Constants in code that look configurable but are not:
 ## Unknowns and assumptions to confirm
 
 - **Assumption (confirm):** `Auth__Proxy__ForwardLimit` and the other `Auth:Proxy` settings behave as the README describes when passed as environment variables; verified from code and tests, not run.
-- **Unknown:** whether the numeric settings without validation (limits, windows, cooldowns, lifetimes) should be validated at startup like `Auth:RateLimit`; today `0` or negative values are accepted.
+- **Unknown:** whether the numeric settings without validation (lockout, cooldowns, lifetimes) should be validated at startup like the rate limits; today `0` or negative values are accepted.
 - **Settled (AUTH-266):** the expiry text in emails follows `Auth:EmailVerification:TokenHours`, `Auth:PasswordReset:TokenMinutes` and `Auth:Invitations:TokenDays`; and the Brevo provider refuses to start with a missing, relative or plain-http `Email:PublicBaseUrl`. The File and InMemory providers still accept the localhost default, which is meant for development and tests.
 - **Assumption (confirm):** `AllowedHosts: "*"` is acceptable because the reverse proxy filters hosts; no host filtering exists in the apps.
 - **Assumption (confirm):** the web console runs as a single instance, because sessions are in memory (`MemorySessionStore`); no setting selects another store.

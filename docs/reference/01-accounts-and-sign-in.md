@@ -42,7 +42,7 @@ Terms used in this part:
   (`JsonStringEnumConverter`).
 - All defaults below live in the options classes, not in `appsettings.json` (which holds only logging settings).
   Settings are bound with `Configure<...>(GetSection(...))` in `Program.cs` and are **not validated at startup** (only `Auth:Proxy`,
-  `Auth:RateLimit` and `Observability` are). A nonsense value such as `Auth:LoginProtection:MaxFailedAttempts=0` is accepted.
+  `Auth:RateLimit`, `Observability` and the rate limits and their windows are). A nonsense value such as `Auth:LoginProtection:MaxFailedAttempts=0` is accepted.
 
 ---
 
@@ -397,7 +397,7 @@ Rules:
 | Verb and route | Auth required | Handler | Service/method | What it does |
 |---|---|---|---|---|
 | `POST /api/auth/login` | None | `LoginEndpoints.LoginAsync` | `LoginService.RegisterFailureAsync` | Counts a wrong password and locks on the limit. |
-| (middleware, every limited endpoint) | n/a | `SharedRateLimitMiddleware.InvokeAsync` (`src/AuthService.Api/RateLimiting/SharedRateLimit.cs`) | `RateLimitPolicies.Resolve`, `IRateLimitStore.HitAsync` | Counts the request under a key made of the policy name `login` and the client IP address, and answers 429 or 503 before the handler runs. |
+| (middleware, every limited endpoint) | n/a | `SharedRateLimitMiddleware.InvokeAsync` (`src/AuthService.Api/RateLimiting/SharedRateLimit.cs`) | `RateLimitPolicies.Resolve`, `IRateLimitStore.HitAsync` | Counts the request under a key made of the policy name `login` and the client IP address (IPv6: its /64), and answers 429 or 503 before the handler runs. |
 
 Per-account flow (`LoginService.RegisterFailureAsync`):
 
@@ -406,7 +406,7 @@ Per-account flow (`LoginService.RegisterFailureAsync`):
 3. Always record `auth.login.failed` (detail `wrong_password`) and count the metric. If a lock started, also record `auth.account.locked` (detail `too_many_failed_logins`) and log the warning below.
 4. `SaveChangesAsync`.
 
-Per-IP flow: `SharedRateLimitMiddleware` runs after authentication and before authorization (`Program.cs`). It reads the endpoint's `SharedRateLimitMetadata`, builds the key from the policy name and `HttpContext.Connection.RemoteIpAddress`, and calls `PostgresRateLimitStore.HitAsync`, which does one `INSERT ... ON CONFLICT DO UPDATE` on `rate_limit_counters` (column `key_hash` is a SHA-256 of the key, so the address is not stored).
+Per-IP flow: `SharedRateLimitMiddleware` runs after authentication and before authorization (`Program.cs`). It reads the endpoint's `SharedRateLimitMetadata`, builds the key from the policy name and `HttpContext.Connection.RemoteIpAddress` (an IPv6 address counts as its /64, see [05](05-platform-and-cross-cutting.md#rate-limiting)), and calls `PostgresRateLimitStore.HitAsync`, which does one `INSERT ... ON CONFLICT DO UPDATE` on `rate_limit_counters` (column `key_hash` is a SHA-256 of the key, so the address is not stored).
 
 Data: `users.failed_login_count`, `users.locked_until`; `rate_limit_counters` (`key_hash`, `hits`, `expires_at`); `audit_entries`.
 
@@ -997,7 +997,7 @@ Likely production causes and how to confirm:
 | `GET /api/auth/tenant/me` returns 403 | An identity token was sent instead of a tenant-admin token | `TenantAuthorization.TenantContext` | Token needs `aud` = `auth-service-tenant` and a `tid`; obtain through token exchange. |
 | Signup returns 500 | Database error part-way (rolled back), or migration missing | `SignupService.SignUpAsync`; application log | Postgres error text; row counts unchanged. |
 | `refresh_tokens` table is very large | Rotated tokens are never purged | `RefreshTokenConfiguration`; no cleanup worker | `SELECT count(*), count(*) FILTER (WHERE expires_at < now()) FROM refresh_tokens;` |
-| API will not start after a configuration change | Key encryption secret missing or wrong, bad `Auth:Proxy`, bad `Auth:RateLimit:Store` | `KeyEncryption` constructor; `Program.cs` startup checks | Startup exception text names the setting. |
+| API will not start after a configuration change | Key encryption secret missing or wrong, bad `Auth:Proxy`, bad `Auth:RateLimit:Store`, a rate limit or window below 1 | `KeyEncryption` constructor; `Program.cs` startup checks | Startup exception text names the setting. |
 
 ## Highest-risk areas in this part
 
