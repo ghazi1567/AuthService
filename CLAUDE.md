@@ -35,6 +35,7 @@ dotnet ef migrations add <Name> --project src/AuthService.Infrastructure --start
 1. Read the reference part, the code and its tests first. Follow the patterns already there; don't add a library or layer without asking.
 2. For a change to sign-in, tokens, tenancy, permissions, schema, rate limits or a package's public API: give a short plan with
    the threats it touches, then wait for approval.
+   In a scheduled agent run, the `agent-ready` label on the Jira ticket is that approval, for the design written there and nothing more.
 3. One logical change per branch and commit. Mention unrelated problems; don't fix them in the same change.
 4. Name tests after their Test Case ID, like `TOK04_EveryEndpointIs...`. Security behaviour needs a negative test: wrong tenant,
    missing permission, expired or reused token, two requests at once.
@@ -58,6 +59,10 @@ Show the real command results. If something could not run, say so.
 - [ ] Security events are recorded with `AuditLog.Record` in the same transaction as the change
 - [ ] The matching part of `docs/reference/` is updated and `verify-reference.js` reports 0 problems
 - [ ] For sign-in, tokens, tenancy, permissions or public endpoints: the `security-auditor` agent reviewed the diff, with no Critical or High open
+
+## Agent team
+Three scheduled tasks work from Jira: PM, Developer and Solution Architect. The workflow, labels and limits are in
+`docs/agent-workflow.md`. Agents never merge; the owner does.
 
 ## Audits
 - Each security-relevant change: the `security-auditor` agent on the diff. Monthly and before each release: `/security-audit full`.
