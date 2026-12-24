@@ -33,6 +33,14 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "Microsoft.Extensions*"
         update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.Bcl*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Npgsql*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "EFCore*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "dotnet-ef"
+        update-types: ["version-update:semver-major"]
       # 3.x needs a test platform that xunit.v3 3.2.2 does not ship (see Directory.Packages.props).
       - dependency-name: "GitHubActionsTestLogger"
         update-types: ["version-update:semver-major"]
