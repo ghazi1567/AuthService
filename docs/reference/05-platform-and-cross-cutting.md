@@ -397,7 +397,7 @@ The counters are kept in the service's own PostgreSQL database, so every instanc
 
 #### The five policies
 
-Resolved in `RateLimitPolicies.Resolve` (`src/AuthService.Api/RateLimiting/SharedRateLimit.cs`). Settings are read per request.
+Resolved in `RateLimitPolicies.Resolve` (`src/AuthService.Api/RateLimiting/SharedRateLimit.cs`). Settings are read and checked once, at startup.
 
 | Policy name | Endpoints | Counted per | Limit and window (defaults) | Settings |
 |---|---|---|---|---|
@@ -418,6 +418,10 @@ Rules:
 - **Fail closed.** If the counter store throws, the request is refused with `503` (below). No limit fails open.
 - **Keys are hashed.** The key `"<policy>|<address or user:id>"` is hashed with SHA-256 and stored as base64url (43 characters); no address
   or person id is kept.
+- **IPv6 is counted by its /64.** One IPv6 customer normally has a whole /64, so a counter per address would give them a new one for each
+  request. `RateLimitPolicies` therefore uses the first 64 bits as the address: `2001:db8:1:2::1` and `2001:db8:1:2::9` share the counter of
+  `2001:db8:1:2::/64`. An IPv4-mapped address (`::ffff:a.b.c.d`, how a dual-stack listener shows an IPv4 client) shares the counter of
+  `a.b.c.d`. Only the counters do this: audit entries keep the real address.
 - **Unknown address.** If `Connection.RemoteIpAddress` is null the partition is the string `unknown`, one shared bucket.
 
 ### How it is implemented
@@ -427,6 +431,7 @@ Rules:
 | Marking an endpoint | `RequireSharedRateLimit(policy)` (`SharedRateLimit.cs`) | Adds `SharedRateLimitMetadata(policy)` to the endpoint |
 | Middleware | `SharedRateLimitMiddleware` | Runs after `UseAuthentication` and before `UseAuthorization` (`Program.cs`) so a limit can be per person |
 | Rules | `RateLimitPolicies.Resolve` | Builds `RateLimitRule(Key, Limit, Window)` |
+| Startup check | `RateLimitPolicies.Problems` | Names every per-policy limit or window below 1; `Program.cs` stops the start |
 | Store (default) | `PostgresRateLimitStore` (`RateLimitStore.cs`) | One atomic `INSERT ... ON CONFLICT DO UPDATE ... RETURNING` per use; time is the database's `clock_timestamp()` |
 | Store (alternative) | `InMemoryRateLimitStore` | `ConcurrentDictionary` with the process's steady clock |
 | Cleanup | `RateLimitCleanupWorker` | Deletes counters whose windows ended more than 1 minute ago |
@@ -458,7 +463,7 @@ stops, expired rows remain but are harmless: a window that is over is replaced o
 |---|---|---|---|
 | `Auth:RateLimit:Store` / `Auth__RateLimit__Store` | `Postgres` | `RateLimitOptions` | `Memory` makes limits per process. Anything else (including an empty value) stops startup with `Auth:RateLimit:Store is '<x>', which must be 'Postgres' or 'Memory'.` |
 | `Auth:RateLimit:CleanupSeconds` / `Auth__RateLimit__CleanupSeconds` | `60` | `RateLimitOptions` | Less than 1 stops startup: `Auth:RateLimit:CleanupSeconds must be at least 1.` |
-| The per-policy limits and windows | see the table above | the feature options classes | A limit of 0 or less refuses every request (not validated). A longer window means a longer lock-out |
+| The per-policy limits and windows | see the table above | the feature options classes | A limit or window below 1 stops startup and names the setting, for example `Auth:LoginProtection:IpLimit is 0, which must be at least 1.` A longer window means a longer lock-out |
 | `Auth:Proxy:*` | none | `ProxyOptions` | Needed for the limits to see the client rather than the proxy |
 
 ### Failure modes and production debugging
@@ -481,6 +486,8 @@ Likely causes:
 | Limited endpoints return `503` but the rest works | Connection pool exhausted or a database permission/lock problem on `rate_limit_counters` | The error log above includes the exception |
 | Limit seems higher than configured | `Store=Memory` with several instances, or `IpLimit` set high | Check `Auth__RateLimit__Store` in the container's environment |
 | Service will not start after setting the store | Typo or blank value | Startup exception mentions `Auth:RateLimit` |
+| Service will not start after changing a limit or window | The value is below 1 | Startup exception names the setting, with `which must be at least 1.` |
+| Several IPv6 visitors get `429` together | They are in one /64 (one home or office network), which shares a counter | Compare the first four groups of `source_ip` in `audit_entries` |
 | A single visitor is blocked after a few attempts | Defaults are small by design: 20 logins per minute, 10 reset or resend requests per 10 minutes | Wait for `Retry-After`, or `DELETE FROM rate_limit_counters` (deliberate operator action; the table is only counters) |
 
 ### Decisions and open questions
@@ -491,9 +498,9 @@ Likely causes:
   which could not have worked anyway.
 - **Token exchange is per person, not per address**, so one looping client cannot starve everyone and shared addresses do not penalise people.
 - **Risk: `password-reset` is one shared counter for `forgot` and `reset`.** A user who requests several links can use up the budget needed to complete a reset.
-- **Risk: limits are not validated.** Only `Store` and `CleanupSeconds` are checked at startup; a zero or negative limit locks the endpoint.
-- **Assumption (confirm):** the rate-limit and audit code use `RemoteIpAddress.ToString()` directly. On a dual-stack listener an IPv4 client can
-  appear as `::ffff:a.b.c.d`; I did not see code that maps it for these two uses (the metrics filter and the web console's handler do).
+- **IPv6 by /64, not by address** (SEC-02, AUTH-289): everyone in one /64 shares a budget, as people behind one IPv4 NAT address already do. That
+  includes servers of different customers when a hosting provider puts them in one /64. Only IPv4-mapped addresses are turned back into IPv4:
+  behind an edge that translates IPv4 clients to IPv6 another way (NAT64), those clients would share one counter, so don't use one.
 
 ---
 
@@ -1063,7 +1070,7 @@ passes each as an environment variable from `deploy/.env` (for example `Connecti
 
 ## Unknowns and assumptions to confirm
 
-- **Assumption (confirm):** `source_ip` and the rate-limit key use `RemoteIpAddress.ToString()` with no IPv4-mapped normalisation (Audit log, Rate limiting).
+- **Assumption (confirm):** `source_ip` uses `RemoteIpAddress.ToString()` with no IPv4-mapped normalisation (Audit log). The rate-limit key does map it (Rate limiting).
 - **Unknown:** whether `AuditActorType.ApiKey` is meant to be recorded for API-key calls later (no `AuditActor` factory exists).
 - **Assumption (confirm):** the 50-message batch and 2-second polling interval of the email dispatcher suit expected volume (Email delivery).
 - **Assumption (confirm):** a malformed GUID or date in a paging parameter is answered `400` by ASP.NET Core's binding; no test I read covers it (Paging).
