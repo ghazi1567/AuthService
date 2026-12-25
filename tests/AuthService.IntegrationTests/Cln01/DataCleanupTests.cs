@@ -91,7 +91,9 @@ public sealed class DataCleanupTests(PostgresContainerFixture postgres) : AuthAp
             ids["sent 15 days"] = AddEmail(db, EmailOutboxStatus.Sent, created: Now.AddDays(-16), sent: Now.AddDays(-15));
             ids["sent 13 days"] = AddEmail(db, EmailOutboxStatus.Sent, created: Now.AddDays(-14), sent: Now.AddDays(-13));
             ids["failed 15 days"] = AddEmail(db, EmailOutboxStatus.Failed, created: Now.AddDays(-15), sent: null);
-            ids["pending 30 days"] = AddEmail(db, EmailOutboxStatus.Pending, created: Now.AddDays(-30), sent: null);
+            // The dispatcher stays on in this suite, as signing up needs it. A retry that is not due yet by the real clock keeps it off this
+            // row, which it would otherwise mark failed, and so removable, before the cleanup runs. The cleanup does not read the retry time.
+            ids["pending 30 days"] = AddEmail(db, EmailOutboxStatus.Pending, created: Now.AddDays(-30), sent: null, nextAttempt: DateTimeOffset.UtcNow.AddYears(1));
             await db.SaveChangesAsync(ct);
         });
 
@@ -239,8 +241,13 @@ public sealed class DataCleanupTests(PostgresContainerFixture postgres) : AuthAp
             var db = scope.ServiceProvider.GetRequiredService<AuthDbContext>();
             var email = new EmailOutboxMessage
             {
-                Id = Guid.CreateVersion7(), ToAddress = "someone@example.com", Template = EmailTemplate.Verification, Status = EmailOutboxStatus.Sent,
-                CreatedAt = DateTimeOffset.UtcNow.AddDays(-40), NextAttemptAt = DateTimeOffset.UtcNow.AddDays(-40), SentAt = DateTimeOffset.UtcNow.AddDays(-40),
+                Id = Guid.CreateVersion7(),
+                ToAddress = "someone@example.com",
+                Template = EmailTemplate.Verification,
+                Status = EmailOutboxStatus.Sent,
+                CreatedAt = DateTimeOffset.UtcNow.AddDays(-40),
+                NextAttemptAt = DateTimeOffset.UtcNow.AddDays(-40),
+                SentAt = DateTimeOffset.UtcNow.AddDays(-40),
             };
             db.EmailOutbox.Add(email);
             await db.SaveChangesAsync(ct);
@@ -274,19 +281,29 @@ public sealed class DataCleanupTests(PostgresContainerFixture postgres) : AuthAp
     {
         var token = new RefreshToken
         {
-            Id = Guid.CreateVersion7(), UserId = userId, FamilyId = Guid.CreateVersion7(), TokenHash = Hash(),
-            CreatedAt = expires.AddDays(-30), ExpiresAt = expires, RevokedAt = revoked,
+            Id = Guid.CreateVersion7(),
+            UserId = userId,
+            FamilyId = Guid.CreateVersion7(),
+            TokenHash = Hash(),
+            CreatedAt = expires.AddDays(-30),
+            ExpiresAt = expires,
+            RevokedAt = revoked,
         };
         db.RefreshTokens.Add(token);
         return token.Id;
     }
 
-    private static Guid AddEmail(AuthDbContext db, EmailOutboxStatus status, DateTimeOffset created, DateTimeOffset? sent)
+    private static Guid AddEmail(AuthDbContext db, EmailOutboxStatus status, DateTimeOffset created, DateTimeOffset? sent, DateTimeOffset? nextAttempt = null)
     {
         var message = new EmailOutboxMessage
         {
-            Id = Guid.CreateVersion7(), ToAddress = "someone@example.com", Template = EmailTemplate.Verification, Status = status,
-            CreatedAt = created, NextAttemptAt = created, SentAt = sent,
+            Id = Guid.CreateVersion7(),
+            ToAddress = "someone@example.com",
+            Template = EmailTemplate.Verification,
+            Status = status,
+            CreatedAt = created,
+            NextAttemptAt = nextAttempt ?? created,
+            SentAt = sent,
         };
         db.EmailOutbox.Add(message);
         return message.Id;
@@ -296,8 +313,15 @@ public sealed class DataCleanupTests(PostgresContainerFixture postgres) : AuthAp
     {
         var message = new WebhookOutboxMessage
         {
-            Id = Guid.CreateVersion7(), ApplicationId = applicationId, EventType = "ApplicationSubscribed", PayloadJson = "{}", Status = status,
-            CreatedAt = deadline.AddDays(-1), NextAttemptAt = deadline, DeadlineAt = deadline, DeliveredAt = delivered,
+            Id = Guid.CreateVersion7(),
+            ApplicationId = applicationId,
+            EventType = "ApplicationSubscribed",
+            PayloadJson = "{}",
+            Status = status,
+            CreatedAt = deadline.AddDays(-1),
+            NextAttemptAt = deadline,
+            DeadlineAt = deadline,
+            DeliveredAt = delivered,
         };
         db.WebhookOutbox.Add(message);
         return message.Id;
