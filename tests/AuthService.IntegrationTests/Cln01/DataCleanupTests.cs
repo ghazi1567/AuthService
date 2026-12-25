@@ -241,8 +241,13 @@ public sealed class DataCleanupTests(PostgresContainerFixture postgres) : AuthAp
             var db = scope.ServiceProvider.GetRequiredService<AuthDbContext>();
             var email = new EmailOutboxMessage
             {
-                Id = Guid.CreateVersion7(), ToAddress = "someone@example.com", Template = EmailTemplate.Verification, Status = EmailOutboxStatus.Sent,
-                CreatedAt = DateTimeOffset.UtcNow.AddDays(-40), NextAttemptAt = DateTimeOffset.UtcNow.AddDays(-40), SentAt = DateTimeOffset.UtcNow.AddDays(-40),
+                Id = Guid.CreateVersion7(),
+                ToAddress = "someone@example.com",
+                Template = EmailTemplate.Verification,
+                Status = EmailOutboxStatus.Sent,
+                CreatedAt = DateTimeOffset.UtcNow.AddDays(-40),
+                NextAttemptAt = DateTimeOffset.UtcNow.AddDays(-40),
+                SentAt = DateTimeOffset.UtcNow.AddDays(-40),
             };
             db.EmailOutbox.Add(email);
             await db.SaveChangesAsync(ct);
@@ -276,8 +281,13 @@ public sealed class DataCleanupTests(PostgresContainerFixture postgres) : AuthAp
     {
         var token = new RefreshToken
         {
-            Id = Guid.CreateVersion7(), UserId = userId, FamilyId = Guid.CreateVersion7(), TokenHash = Hash(),
-            CreatedAt = expires.AddDays(-30), ExpiresAt = expires, RevokedAt = revoked,
+            Id = Guid.CreateVersion7(),
+            UserId = userId,
+            FamilyId = Guid.CreateVersion7(),
+            TokenHash = Hash(),
+            CreatedAt = expires.AddDays(-30),
+            ExpiresAt = expires,
+            RevokedAt = revoked,
         };
         db.RefreshTokens.Add(token);
         return token.Id;
@@ -287,8 +297,13 @@ public sealed class DataCleanupTests(PostgresContainerFixture postgres) : AuthAp
     {
         var message = new EmailOutboxMessage
         {
-            Id = Guid.CreateVersion7(), ToAddress = "someone@example.com", Template = EmailTemplate.Verification, Status = status,
-            CreatedAt = created, NextAttemptAt = nextAttempt ?? created, SentAt = sent,
+            Id = Guid.CreateVersion7(),
+            ToAddress = "someone@example.com",
+            Template = EmailTemplate.Verification,
+            Status = status,
+            CreatedAt = created,
+            NextAttemptAt = nextAttempt ?? created,
+            SentAt = sent,
         };
         db.EmailOutbox.Add(message);
         return message.Id;
@@ -298,8 +313,15 @@ public sealed class DataCleanupTests(PostgresContainerFixture postgres) : AuthAp
     {
         var message = new WebhookOutboxMessage
         {
-            Id = Guid.CreateVersion7(), ApplicationId = applicationId, EventType = "ApplicationSubscribed", PayloadJson = "{}", Status = status,
-            CreatedAt = deadline.AddDays(-1), NextAttemptAt = deadline, DeadlineAt = deadline, DeliveredAt = delivered,
+            Id = Guid.CreateVersion7(),
+            ApplicationId = applicationId,
+            EventType = "ApplicationSubscribed",
+            PayloadJson = "{}",
+            Status = status,
+            CreatedAt = deadline.AddDays(-1),
+            NextAttemptAt = deadline,
+            DeadlineAt = deadline,
+            DeliveredAt = delivered,
         };
         db.WebhookOutbox.Add(message);
         return message.Id;
