@@ -266,7 +266,8 @@ These go in `deploy/.env` (copy `deploy/.env.example`; git ignores `.env`). Comp
 | `COMPOSE_FILE` | none | For a tunnel | `docker-compose.yml:docker-compose.tunnel.yml` makes every `docker compose` command use the tunnel file too (no Caddy, no published ports) | Without it the Caddy stack starts, which needs ports 80 and 443 |
 | `TUNNEL_TOKEN` | none | With the tunnel file (`:?`) | The Cloudflare tunnel's token, passed to `cloudflared` | **Secret**: whoever has it can run the tunnel |
 | `CLOUDFLARED_VERSION` | `2025.11.1` | No | Image tag of `cloudflare/cloudflared` | An untested newer tag may change behaviour |
-| `POSTGRES_PASSWORD` | none (`.env.example`: `change-me`) | **Yes** | Password of the bundled `db` container's `auth` user, and inside the API and migrate connection strings | **Secret.** Replace `change-me` (`openssl rand -base64 24`). Changing it after the volume exists does not change the stored password |
+| `POSTGRES_PASSWORD` | none (`.env.example`: `change-me`) | **Yes** | Password of the bundled `db` container's `auth` user, which owns the schema: used by the migrate job, the `db-roles` job and backups | **Secret.** Replace `change-me` (`openssl rand -base64 24`). Changing it after the volume exists does not change the stored password |
+| `APP_DB_PASSWORD` | none (`.env.example`: `change-me-too`) | **Yes** (`:?`) | Password of `auth_app`, the role the API connects as. The `db-roles` job (`deploy/db-roles.sql`) creates the role and sets this password on every `up` | **Secret.** Use `openssl rand -hex 24` (no `;` or quote). Change it here and run `docker compose up -d` |
 | `AUTH_KEY_ENCRYPTION_KEY` | none | **Yes** | Becomes `Auth__Tokens__KeyEncryptionKey` | **Secret.** See "Connection and secrets" |
 | `AUTH_ISSUER` | `AuthService` | No | Becomes `Auth__Tokens__Issuer` | Products must match |
 | `EMAIL_PROVIDER` | `Brevo` | No | Becomes `Email__Provider` (`Brevo`, or `File` for a trial) | `File` sends nothing |

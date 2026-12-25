@@ -245,8 +245,8 @@ Review these first, most risky first. Each links to the part that explains it. T
 13. **The platform admin flag is an unaudited database column** that gates everything, including signing-key rotation. Part [3](03-products-and-subscriptions.md).
 14. **Browser-side exposure in the console:** a live product token carried through the browser in the hand-off form (a nonce `script-src` policy now blocks injected scripts, AUTH-271),
     and a possible sign-in redirect loop if the API rejects a token the console still thinks is fresh. Part [6](06-web-console.md).
-15. **The audit log's append-only protection is a database trigger the application's own database user could drop.** Use a restricted role if the
-    log is a compliance record. Part [5](05-platform-and-cross-cutting.md).
+15. **The audit log's append-only protection depends on the API's database role.** The compose stack uses one that cannot drop the trigger or
+    update an entry (AUTH-299) but can still delete entries, for retention; any other deployment must use such a role too. Part [5](05-platform-and-cross-cutting.md).
 
 ## Inconsistencies found while documenting
 
