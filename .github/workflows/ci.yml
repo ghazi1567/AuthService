@@ -64,6 +64,10 @@ jobs:
   # The deployment images must keep building (docs/deployment.md). Nothing is pushed anywhere.
   docker-images:
     name: Build images
+    strategy:
+      fail-fast: false
+      matrix:
+        repeat: [1, 2, 3, 4, 5, 6, 7, 8]
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
