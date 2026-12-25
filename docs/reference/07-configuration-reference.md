@@ -295,6 +295,8 @@ Fixed values the compose file sets (not variables; edit the file to change them)
 Other helper inputs: `deploy/check.sh <api host> <web host>` takes optional environment `CHECK_INSECURE` and `CHECK_IP`;
 `deploy/backup.sh` reads `deploy/.env` through `docker compose --env-file .env`. `deploy/docker-compose.build.yml` builds the images from source
 instead of pulling them (still set `AUTHSERVICE_VERSION` to any name, for example `local`).
+`deploy/docker-compose.ci.yml` is for the GitHub workflows only, not for a server: it publishes the proxy on 127.0.0.1, because some runners
+already hold port 443 on another loopback address.
 
 ---
 
