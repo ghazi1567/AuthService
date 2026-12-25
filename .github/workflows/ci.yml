@@ -122,6 +122,17 @@ jobs:
             fi
           done
 
+          # The proxy has no health check and needs a moment after it starts to issue its local certificates. Wait until it answers
+          # on both names, for a minute at most. check.sh then judges what they answer, and fails if they never do.
+          for url in https://auth.localhost/health/ready https://app.localhost/healthz; do
+            host="${url#https://}"
+            host="${host%%/*}"
+            for _ in $(seq 1 30); do
+              curl --silent --insecure --fail --max-time 5 --resolve "$host:443:127.0.0.1" --output /dev/null "$url" && break
+              sleep 2
+            done
+          done
+
           CHECK_INSECURE=1 CHECK_IP=127.0.0.1 ./check.sh auth.localhost app.localhost
 
       - name: Stop the stack
