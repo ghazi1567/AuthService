@@ -76,7 +76,7 @@ column holds the value shown, or nothing where the cell says "none".
 | Accounts | `SignupCompleted` | `auth.signup.completed` | User | yes (new tenant) | none |
 | Accounts | `TenantCreated` | `auth.tenant.created` | User | yes | none |
 | Accounts | `LoginSucceeded` | `auth.login.succeeded` | User | no | none |
-| Accounts | `LoginFailed` | `auth.login.failed` | User, or Anonymous for an unknown email | no | `wrong_password`, `unknown_account`, `account_locked`, `account_disabled`, `email_not_verified` |
+| Accounts | `LoginFailed` | `auth.login.failed` | User, or Anonymous for an unknown email | no | `wrong_password`, `unknown_account`, `account_locked`, `account_disabled`, `email_not_verified`, `password_changed` |
 | Accounts | `AccountLocked` | `auth.account.locked` | User | no | `too_many_failed_logins` |
 | Accounts | `EmailVerified` | `auth.email.verified` | User | no | none |
 | Accounts | `PasswordResetCompleted` | `auth.password_reset.completed` | User | no | none |
@@ -672,7 +672,7 @@ Metrics (`AuthMetrics` in memory since process start; `ObservabilityEndpoints` f
 |---|---|---|---|
 | `auth_http_requests_total` | counter | `method`, `route`, `status` | Requests answered. Unknown methods are `OTHER`; unmatched routes are `unmatched` |
 | `auth_http_request_duration_seconds` | histogram | `method`, `route` | Buckets 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, `+Inf` |
-| `auth_login_failures_total` | counter | `reason` | Refused logins: `wrong_password`, `unknown_account`, `account_locked`, `account_disabled`, `email_not_verified` |
+| `auth_login_failures_total` | counter | `reason` | Refused logins: `wrong_password`, `unknown_account`, `account_locked`, `account_disabled`, `email_not_verified`, `password_changed` |
 | `auth_cleanup_rows_removed_total` | counter | `kind` | Rows the cleanup removed, by kind (AUTH-270) |
 | `auth_email_outbox_messages` | gauge | `status` = `pending`, `failed` | Emails waiting or given up on |
 | `auth_email_outbox_oldest_pending_age_seconds` | gauge | none | Age of the oldest unsent email |
