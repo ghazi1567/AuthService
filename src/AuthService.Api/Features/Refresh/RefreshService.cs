@@ -39,8 +39,14 @@ public sealed class RefreshService(AuthDbContext db, IdentityTokenService tokens
         // A spent or revoked token is being presented again: treat it as theft and end the whole session family.
         if (stored.RevokedAt is not null)
         {
-            await RevokeFamilyAsync(stored.FamilyId, now, cancellationToken);
-            await RecordReuseAsync(stored.UserId, cancellationToken);
+            await using var revocation = await db.Database.BeginTransactionAsync(cancellationToken);
+            if (await db.HasUnrevokedRefreshTokenAsync(stored.FamilyId, cancellationToken))
+            {
+                await db.LockUserAsync(stored.UserId, cancellationToken);
+            }
+
+            await EndReusedFamilyAsync(stored.UserId, stored.FamilyId, now, cancellationToken);
+            await revocation.CommitAsync(cancellationToken);
             return new RefreshResult.InvalidRefreshToken();
         }
 
@@ -61,6 +67,9 @@ public sealed class RefreshService(AuthDbContext db, IdentityTokenService tokens
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
+        // Held until the next token is committed, so a password reset or a logout cannot run in between and miss it.
+        await db.LockUserAsync(stored.UserId, cancellationToken);
+
         // Claim the token with one conditional update. If two requests present the same token at the same moment,
         // the database lets exactly one of them change the row; the other sees zero rows and is treated as a replay.
         var claimed = await db.RefreshTokens
@@ -69,9 +78,8 @@ public sealed class RefreshService(AuthDbContext db, IdentityTokenService tokens
 
         if (claimed == 0)
         {
-            await transaction.RollbackAsync(cancellationToken);
-            await RevokeFamilyAsync(stored.FamilyId, now, cancellationToken);
-            await RecordReuseAsync(stored.UserId, cancellationToken);
+            await EndReusedFamilyAsync(stored.UserId, stored.FamilyId, now, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
             return new RefreshResult.InvalidRefreshToken();
         }
 
@@ -89,13 +97,14 @@ public sealed class RefreshService(AuthDbContext db, IdentityTokenService tokens
             next.Value));
     }
 
-    /// <summary>A spent token being presented again suggests it was stolen, so it is worth a trace.</summary>
-    private async Task RecordReuseAsync(Guid userId, CancellationToken cancellationToken)
+    /// <summary>
+    /// A spent token being presented again suggests it was stolen: revoke its family and leave a trace, saved together. The
+    /// caller holds the user lock, unless the session is already over, and commits.
+    /// </summary>
+    private async Task EndReusedFamilyAsync(Guid userId, Guid familyId, DateTimeOffset now, CancellationToken cancellationToken)
     {
+        await db.RevokeRefreshTokenFamilyAsync(familyId, now, cancellationToken);
         audit.Record(AuditActions.RefreshTokenReuseDetected, AuditActor.User(userId));
         await db.SaveChangesAsync(cancellationToken);
     }
-
-    private Task<int> RevokeFamilyAsync(Guid familyId, DateTimeOffset now, CancellationToken cancellationToken) =>
-        db.RevokeRefreshTokenFamilyAsync(familyId, now, cancellationToken);
 }

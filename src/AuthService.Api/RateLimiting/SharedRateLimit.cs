@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using AuthService.Api.Common;
 using AuthService.Api.Features.Applications;
 using AuthService.Api.Features.EmailVerification;
@@ -24,8 +26,9 @@ public static class SharedRateLimitExtensions
 public readonly record struct RateLimitRule(string Key, int Limit, TimeSpan Window);
 
 /// <summary>
-/// The limits, one per policy (TEN-12, TEN-10, APP-05, TOK-05, TEN-11). Settings are read per request, so configuration added after
-/// startup (test overrides) still applies. Behind a proxy, list the proxy in <c>Auth:Proxy</c> so the address is the client's.
+/// The limits, one per policy (TEN-12, TEN-10, APP-05, TOK-05, TEN-11). Settings are read once, when <see cref="Problems"/>
+/// checks them at startup. Behind a proxy, list the proxy in <c>Auth:Proxy</c> so the address is the client's. An IPv6
+/// client is counted by its /64 (SEC-02).
 ///
 /// <para>
 /// When the store cannot be reached no limit fails open. Each of these endpoints needs the same database the counters live in, so a
@@ -38,7 +41,7 @@ public static class RateLimitPolicies
     public static RateLimitRule Resolve(string policy, HttpContext httpContext)
     {
         var services = httpContext.RequestServices;
-        var address = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var address = AddressPartition(httpContext.Connection.RemoteIpAddress);
 
         switch (policy)
         {
@@ -72,6 +75,62 @@ public static class RateLimitPolicies
             default:
                 throw new InvalidOperationException($"There is no rate-limit policy called '{policy}'.");
         }
+    }
+
+    /// <summary>
+    /// Reasons the limits are unusable (SEC-02). A limit below 1 refuses everyone, and a window below 1 minute is over at once, so
+    /// nobody is limited; either stops the deployment instead. Every setting that <see cref="Resolve"/> reads belongs here too.
+    /// </summary>
+    public static IEnumerable<string> Problems(IServiceProvider services)
+    {
+        var login = services.GetRequiredService<IOptions<LoginProtectionOptions>>().Value;
+        var reset = services.GetRequiredService<IOptions<PasswordResetOptions>>().Value;
+        var token = services.GetRequiredService<IOptions<ApplicationCredentialOptions>>().Value;
+        var exchange = services.GetRequiredService<IOptions<TokenExchangeOptions>>().Value;
+        var resend = services.GetRequiredService<IOptions<EmailVerificationOptions>>().Value;
+
+        (string Setting, int Value)[] settings =
+        [
+            ($"{LoginProtectionOptions.SectionName}:{nameof(login.IpLimit)}", login.IpLimit),
+            ($"{LoginProtectionOptions.SectionName}:{nameof(login.IpWindowMinutes)}", login.IpWindowMinutes),
+            ($"{PasswordResetOptions.SectionName}:{nameof(reset.IpLimit)}", reset.IpLimit),
+            ($"{PasswordResetOptions.SectionName}:{nameof(reset.IpWindowMinutes)}", reset.IpWindowMinutes),
+            ($"{ApplicationCredentialOptions.SectionName}:{nameof(token.TokenIpLimit)}", token.TokenIpLimit),
+            ($"{ApplicationCredentialOptions.SectionName}:{nameof(token.TokenIpWindowMinutes)}", token.TokenIpWindowMinutes),
+            ($"{TokenExchangeOptions.SectionName}:{nameof(exchange.UserLimit)}", exchange.UserLimit),
+            ($"{TokenExchangeOptions.SectionName}:{nameof(exchange.UserWindowMinutes)}", exchange.UserWindowMinutes),
+            ($"{EmailVerificationOptions.SectionName}:{nameof(resend.ResendIpLimit)}", resend.ResendIpLimit),
+            ($"{EmailVerificationOptions.SectionName}:{nameof(resend.ResendIpWindowMinutes)}", resend.ResendIpWindowMinutes),
+        ];
+
+        return settings.Where(setting => setting.Value < 1).Select(setting => $"{setting.Setting} is {setting.Value}, which must be at least 1.");
+    }
+
+    /// <summary>
+    /// Whose counter an address uses. One IPv6 customer normally has a whole /64, so a counter per address would give them a new one
+    /// for each request. An IPv4-mapped address (how a dual-stack socket shows an IPv4 client) is that IPv4 address; it is mapped
+    /// first, because every mapped address is in the same /64. Only the counters use this: audit entries keep the real address.
+    /// </summary>
+    private static string AddressPartition(IPAddress? address)
+    {
+        if (address is null)
+        {
+            return "unknown";
+        }
+
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        if (address.AddressFamily != AddressFamily.InterNetworkV6)
+        {
+            return address.ToString();
+        }
+
+        var bytes = address.GetAddressBytes();
+        Array.Clear(bytes, 8, 8);
+        return $"{new IPAddress(bytes)}/64";
     }
 
     private static RateLimitRule Rule(string policy, string partition, int limit, int windowMinutes) =>

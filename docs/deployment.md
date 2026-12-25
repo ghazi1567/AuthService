@@ -465,7 +465,7 @@ scraper arrives from the bridge gateway (often `172.17.0.1`), so list that range
 
 - `auth_http_requests_total{method,route,status}` and `auth_http_request_duration_seconds` (a histogram): by route **template**, so
   `/api/auth/tenants/{tenantId:guid}` and never a path with an id in it. Paths that match no route are all `unmatched`.
-- `auth_login_failures_total{reason}`: `wrong_password`, `unknown_account`, `account_locked`, `account_disabled`, `email_not_verified`.
+- `auth_login_failures_total{reason}`: `wrong_password`, `unknown_account`, `account_locked`, `account_disabled`, `email_not_verified`, `password_changed`.
 - `auth_cleanup_rows_removed_total{kind}`: rows the hourly cleanup removed (refresh, verification and reset tokens, emails, webhook events, old secrets).
 - `auth_email_outbox_messages{status}` and `auth_webhook_outbox_messages{status}` (`pending`, `failed`), with
   `..._oldest_pending_age_seconds`: a growing number means mail or webhooks are not getting out.
