@@ -91,7 +91,9 @@ public sealed class DataCleanupTests(PostgresContainerFixture postgres) : AuthAp
             ids["sent 15 days"] = AddEmail(db, EmailOutboxStatus.Sent, created: Now.AddDays(-16), sent: Now.AddDays(-15));
             ids["sent 13 days"] = AddEmail(db, EmailOutboxStatus.Sent, created: Now.AddDays(-14), sent: Now.AddDays(-13));
             ids["failed 15 days"] = AddEmail(db, EmailOutboxStatus.Failed, created: Now.AddDays(-15), sent: null);
-            ids["pending 30 days"] = AddEmail(db, EmailOutboxStatus.Pending, created: Now.AddDays(-30), sent: null);
+            // The dispatcher stays on in this suite, as signing up needs it. A retry that is not due yet by the real clock keeps it off this
+            // row, which it would otherwise mark failed, and so removable, before the cleanup runs. The cleanup does not read the retry time.
+            ids["pending 30 days"] = AddEmail(db, EmailOutboxStatus.Pending, created: Now.AddDays(-30), sent: null, nextAttempt: DateTimeOffset.UtcNow.AddYears(1));
             await db.SaveChangesAsync(ct);
         });
 
@@ -281,12 +283,12 @@ public sealed class DataCleanupTests(PostgresContainerFixture postgres) : AuthAp
         return token.Id;
     }
 
-    private static Guid AddEmail(AuthDbContext db, EmailOutboxStatus status, DateTimeOffset created, DateTimeOffset? sent)
+    private static Guid AddEmail(AuthDbContext db, EmailOutboxStatus status, DateTimeOffset created, DateTimeOffset? sent, DateTimeOffset? nextAttempt = null)
     {
         var message = new EmailOutboxMessage
         {
             Id = Guid.CreateVersion7(), ToAddress = "someone@example.com", Template = EmailTemplate.Verification, Status = status,
-            CreatedAt = created, NextAttemptAt = created, SentAt = sent,
+            CreatedAt = created, NextAttemptAt = nextAttempt ?? created, SentAt = sent,
         };
         db.EmailOutbox.Add(message);
         return message.Id;
