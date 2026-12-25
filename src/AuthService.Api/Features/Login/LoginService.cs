@@ -99,6 +99,21 @@ public sealed class LoginService(
             return new LoginResult.EmailNotVerified();
         }
 
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.LockUserAsync(user.Id, cancellationToken);
+
+        // The password was checked before the lock was taken. If it has been reset since, the one entered is now an old one.
+        var currentHash = await db.Users.AsNoTracking()
+            .Where(candidate => candidate.Id == user.Id)
+            .Select(candidate => candidate.PasswordHash)
+            .SingleAsync(cancellationToken);
+        if (!string.Equals(currentHash, user.PasswordHash, StringComparison.Ordinal))
+        {
+            await RecordFailureAsync(AuditActor.User(user.Id), "password_changed", cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return new LoginResult.InvalidCredentials();
+        }
+
         var accessToken = tokens.CreateAccessToken(user.Id, now);
         var refreshToken = tokens.CreateRefreshToken(user.Id, now);
 
@@ -107,6 +122,7 @@ public sealed class LoginService(
         // Saved together with the session it describes.
         audit.Record(AuditActions.LoginSucceeded, AuditActor.User(user.Id));
         await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
         return new LoginResult.Succeeded(new LoginResponse(
             accessToken.Value,
