@@ -56,7 +56,10 @@ public sealed class PlatformLimitsPageTests
 
         var posted = await PortalForms.PostAsync(client, $"{PagePath}?add=1", "limit", new Dictionary<string, string?>
         {
-            ["key"] = " Storage.Assets ", ["label"] = "Asset storage", ["unit"] = "MB", ["defaultValue"] = "1,024",
+            ["key"] = " Storage.Assets ",
+            ["label"] = "Asset storage",
+            ["unit"] = "MB",
+            ["defaultValue"] = "1,024",
         });
 
         var call = api.EntitlementCalls.Single(call => call.Method == "POST");
@@ -78,7 +81,10 @@ public sealed class PlatformLimitsPageTests
 
         await PortalForms.PostAsync(client, $"{PagePath}?add=1", "limit", new Dictionary<string, string?>
         {
-            ["key"] = "journeys.live", ["label"] = "Live journeys", ["defaultValue"] = "", ["unlimited"] = "true",
+            ["key"] = "journeys.live",
+            ["label"] = "Live journeys",
+            ["defaultValue"] = "",
+            ["unlimited"] = "true",
         });
 
         api.EntitlementCalls.Single(call => call.Method == "POST").Body.ShouldContain("\"defaultValue\":null");
@@ -113,7 +119,9 @@ public sealed class PlatformLimitsPageTests
 
         var response = await PortalForms.PostAsync(client, $"{PagePath}?add=1", "limit", new Dictionary<string, string?>
         {
-            ["key"] = "journeys.live", ["label"] = "", ["defaultValue"] = "-5",
+            ["key"] = "journeys.live",
+            ["label"] = "",
+            ["defaultValue"] = "-5",
         });
         var html = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync(Token));
 
@@ -147,7 +155,9 @@ public sealed class PlatformLimitsPageTests
 
             var response = await PortalForms.PostAsync(client, $"{PagePath}?add=1", "limit", new Dictionary<string, string?>
             {
-                ["key"] = "a.b", ["label"] = "A", ["defaultValue"] = "1",
+                ["key"] = "a.b",
+                ["label"] = "A",
+                ["defaultValue"] = "1",
             });
             var html = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync(Token));
 

@@ -272,7 +272,7 @@ public sealed class ConsoleApiKeysRotateRevokeTests
         await using var factory = new WebAppFactory(api, time: new FakeClock(Now));
         using var client = await SignedInAsync(factory);
 
-        var rotate = await client.PostAsync($"{PagePath}/{Active}/rotate",new FormUrlEncodedContent([new("graceHours", "24")]), Token);
+        var rotate = await client.PostAsync($"{PagePath}/{Active}/rotate", new FormUrlEncodedContent([new("graceHours", "24")]), Token);
         var revoke = await client.PostAsync($"{PagePath}/{Active}/revoke", new FormUrlEncodedContent([]), Token);
 
         rotate.StatusCode.ShouldBe(HttpStatusCode.BadRequest);

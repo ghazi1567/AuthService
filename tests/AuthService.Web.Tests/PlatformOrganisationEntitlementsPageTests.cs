@@ -115,7 +115,8 @@ public sealed class PlatformOrganisationEntitlementsPageTests
 
         var posted = await PortalForms.PostAsync(client, $"{PagePath}?override=seats", "override", new Dictionary<string, string?>
         {
-            ["value"] = "12", ["reason"] = "Extra seats for the launch",
+            ["value"] = "12",
+            ["reason"] = "Extra seats for the launch",
         });
 
         var call = api.EntitlementCalls.Single(call => call.Method == "PUT");
