@@ -59,4 +59,5 @@ What becomes easier, what becomes harder, and what must be revisited if circumst
 | [0014](0014-effective-entitlements-versions-and-history.md) | A tenant's limits are computed, versioned only when they change, and every change is kept in a separate history | Accepted |
 | [0015](0015-entitlement-change-numbers-follow-commit-order.md) | Entitlement change numbers become visible in the order they were given out | Accepted |
 | [0016](0016-entitlements-package-builds-on-the-authorization-client.md) | The entitlements package builds on the authorization package's client and is released after it | Accepted |
+| [0017](0017-multi-factor-sign-in.md) | Multi-factor sign-in with authenticator codes and passkeys | Proposed |
 | [0018](0018-second-layer-of-tenant-isolation.md) | PostgreSQL row-level security as a second layer of tenant isolation | Proposed |
