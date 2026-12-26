@@ -42,7 +42,8 @@ Terms used in this part:
   (`JsonStringEnumConverter`).
 - All defaults below live in the options classes, not in `appsettings.json` (which holds only logging settings).
   Settings are bound with `Configure<...>(GetSection(...))` in `Program.cs` and are **not validated at startup** (only `Auth:Proxy`,
-  `Auth:RateLimit`, `Observability` and the rate limits and their windows are). A nonsense value such as `Auth:LoginProtection:MaxFailedAttempts=0` is accepted.
+  `Auth:RateLimit`, `Observability`, the rate limits and their windows, and `Auth:LoginProtection:MaxFailedAttempts` and `LockoutMinutes` are).
+  A nonsense value in another setting, such as `Auth:PasswordReset:TokenMinutes=0`, is accepted.
 
 ---
 
@@ -417,8 +418,8 @@ Background workers: `RateLimitCleanupWorker` deletes counters whose window ended
 
 | Setting | Default | Defined in | What changes if it differs |
 |---|---|---|---|
-| `Auth:LoginProtection:MaxFailedAttempts` (`Auth__LoginProtection__MaxFailedAttempts`) | 5 | `src/AuthService.Api/Features/Login/LoginProtectionOptions.cs` | Wrong passwords in a row before a lock. 0 or negative would lock on the first wrong password (no validation). |
-| `Auth:LoginProtection:LockoutMinutes` (`Auth__LoginProtection__LockoutMinutes`) | 15 | `LoginProtectionOptions` | Lock length. |
+| `Auth:LoginProtection:MaxFailedAttempts` (`Auth__LoginProtection__MaxFailedAttempts`) | 5 | `src/AuthService.Api/Features/Login/LoginProtectionOptions.cs` | Wrong passwords in a row before a lock. Less than 1 stops startup. |
+| `Auth:LoginProtection:LockoutMinutes` (`Auth__LoginProtection__LockoutMinutes`) | 15 | `LoginProtectionOptions` | Lock length. Less than 1 stops startup. |
 | `Auth:LoginProtection:IpLimit` (`Auth__LoginProtection__IpLimit`) | 20 | `LoginProtectionOptions` | Login requests per IP per window. |
 | `Auth:LoginProtection:IpWindowMinutes` (`Auth__LoginProtection__IpWindowMinutes`) | 1 | `LoginProtectionOptions` | Window length. |
 | `Auth:RateLimit:Store` (`Auth__RateLimit__Store`) | `Postgres` | `RateLimitOptions` | `Memory` makes counts per process: with N instances the effective limit is N times higher and a restart clears it. Any other value stops startup. |

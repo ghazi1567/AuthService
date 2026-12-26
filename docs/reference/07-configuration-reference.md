@@ -111,8 +111,8 @@ Fixed, not settings: the algorithm (ES256 only), the clock skew accepted when va
 
 | Setting (colon / environment) | Default | Required | What it controls and what changes if it differs | Danger |
 |---|---|---|---|---|
-| `Auth:LoginProtection:MaxFailedAttempts` / `Auth__LoginProtection__MaxFailedAttempts` | `5` | No | Wrong passwords in a row after which the account is locked | A very high value removes the lockout; `1` locks on the first typo |
-| `Auth:LoginProtection:LockoutMinutes` | `15` | No | How long a locked account stays locked | `0` makes the lock last no time (lockout ineffective) |
+| `Auth:LoginProtection:MaxFailedAttempts` / `Auth__LoginProtection__MaxFailedAttempts` | `5` | No. Less than 1 stops startup | Wrong passwords in a row after which the account is locked | A very high value removes the lockout; `1` locks on the first typo |
+| `Auth:LoginProtection:LockoutMinutes` | `15` | No. Less than 1 stops startup | How long a locked account stays locked | A very short value barely slows guessing |
 | `Auth:PasswordReset:TokenMinutes` | `60` | No | How long a reset link works. The email states this value ("30 minutes", "1 hour", "2 days": the largest unit that divides it exactly) | Longer means a leaked link works longer |
 | `Auth:PasswordReset:RequestCooldownSeconds` | `60` | No | An account sent a reset link less than this long ago is not sent another | `0` allows email flooding of the address owner |
 | `Auth:EmailVerification:TokenHours` | `24` | No | How long a verification link works. The email states this value | |
