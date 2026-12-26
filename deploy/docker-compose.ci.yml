@@ -1,0 +1,11 @@
+# For the GitHub workflows only (ci.yml and publish-images.yml), never for a server. It publishes the proxy on this machine's loopback address
+# instead of on every address.
+#
+# Some GitHub runners have their own process (outbound-proxy) listening on 127.0.0.2:443 before a job starts, so Docker cannot take
+# 0.0.0.0:443 and the stack fails with "address already in use" (https://github.com/actions/runner-images/issues/15496, AUTH-308).
+# The checks reach the stack on 127.0.0.1 anyway. Needs Docker Compose 2.24.4 or later, for !override.
+services:
+  caddy:
+    ports: !override
+      - "127.0.0.1:80:80"
+      - "127.0.0.1:443:443"
