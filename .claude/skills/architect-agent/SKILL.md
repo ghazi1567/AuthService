@@ -48,9 +48,11 @@ Just before merging, read everything again. All of these must hold:
 - Every review comment, including automated ones, is answered or fixed
 - No conflicts, the branch is not behind `main`, and no check on the latest `main` commit failed or is still running
 
-Then merge that exact commit: `gh pr merge <n> --merge --match-head-commit <approved head>`. GitHub refuses it if the head has moved. Comment the merge commit on the ticket and leave it In Review; the PM closes it.
+Then merge that exact commit: `gh api -X PUT repos/{owner}/{repo}/pulls/{n}/merge -f merge_method=merge -f sha=<approved head>`. GitHub refuses it if the head has moved. Comment the merge commit on the ticket and leave it In Review; the PM closes it.
 
-**If merging is denied or refused, stop.** Leave the approved pull request for the owner and report why. Don't try another command, tool, API call or `git push` to get it merged, and don't edit `.claude/settings.json`.
+The owner approved this one call for the Architect on 2026-12-26. `.claude/settings.json` still denies `gh pr merge` and the GitHub MCP merge tool; leave those rules as they are.
+
+**If this call is denied or refused, stop.** Leave the approved pull request for the owner and report why. Don't try another command, tool, API call or `git push` to get it merged.
 
 - **Behind `main`, no conflicts:** `gh api -X PUT repos/{owner}/{repo}/pulls/{n}/update-branch -f expected_head_sha=<approved head>`. The new head must be a merge of the approved commit and `main`, with nothing else. Wait for its checks, then apply the list above to it.
 - **Conflicts:** add `needs-rework` and remove `architect-approved`, so the Developer merges `main` into the branch.
