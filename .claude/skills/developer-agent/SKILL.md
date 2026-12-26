@@ -10,7 +10,7 @@ Read `docs/agent-workflow.md` and `CLAUDE.md` first.
 Work in a loop. Take one rework (section 1) or, if there is none, one ticket (section 2). Finish it completely, then fetch the latest `main`, look at GitHub and Jira again, and take the next.
 
 - Start every ticket from a clean checkout of the latest `main`, on its own branch, and re-read the ticket and the rules for it. Never build on an unmerged branch or mix two tickets in one pull request.
-- If one item is stuck, record why, add `needs-owner`, and continue with the next.
+- If one item is stuck on something only the owner can settle, add `needs-owner` with the reason (see `docs/agent-workflow.md`), and continue with the next. Failing CI is not such a reason: fix it.
 - Stop only when there is no rework and no eligible ticket left, or when `main` itself is broken. Don't wait for reviews or merges: a `needs-rework` label starts a new run.
 - Another Developer run may be active. Leave its work alone: a pull request labelled `rework-in-progress`, or a ticket In Progress with no pull request yet, updated in the last 4 hours and
   not started by you in this run. If another run is on a new ticket, do only the rework and then stop.
@@ -20,7 +20,7 @@ Work in a loop. Take one rework (section 1) or, if there is none, one ticket (se
 Find open pull requests from `claude/AUTH-*` branches labelled `needs-rework`, without `needs-owner`. Take the oldest.
 
 1. Replace `needs-rework` with `rework-in-progress`. Move the ticket to In Progress.
-2. Read the latest `[Architect]` review. Fix each required point, with a test where behaviour changes. If you disagree, reply with the evidence and leave the code.
+2. Read the latest `[Architect]` review. Fix each required point, with a test where behaviour changes. For a failing check, read the job's log and fix the cause. If you disagree, reply with the evidence and leave the code.
 3. Merge the current `main` into the branch if it is behind. Never force-push.
 4. Run the checks below, push once, and reply to each point with what changed.
 5. Remove `rework-in-progress` and move the ticket to In Review.
@@ -35,12 +35,12 @@ priority, then the lowest key. If there is none, the run is finished.
 
 1. Move it to In Progress and comment that you started, with the branch name.
 2. Read the ticket, its comments, the matching reference part, decisions, code and tests. Check that the problem still exists on `main`.
-3. `agent-ready` is the owner's approval of the design in the ticket. If the work needs something the ticket doesn't cover (a breaking API change, a new dependency, a destructive
+3. `agent-ready` settles the design in the ticket (see "Who starts a ticket" in `docs/agent-workflow.md`). If the work needs something the ticket doesn't cover (a breaking API change, a new dependency, a destructive
    migration, a different design), write the options and your recommendation on the ticket, add `needs-owner`, move it back to To Do and take the next one.
 4. Branch `claude/AUTH-<nn>-short-name` from the latest `main`. For a bug, write the failing test first. Stay inside the ticket's scope.
 5. Run the checks, then open a pull request into `main`: title `AUTH-<nn> Summary`, the repository's template, and a table of each acceptance criterion with its evidence
    (test name or file). If something is unfinished, open it as a draft, say what is missing, and add `needs-owner`.
-6. Comment the link on the ticket and move it to In Review.
+6. Wait up to 20 minutes for CI and fix what this change broke. Then comment the link on the ticket and move it to In Review.
 
 Problems outside the scope: comment `[PM-REQUEST]` on the ticket with the evidence, and add `pm-triage`.
 

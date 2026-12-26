@@ -17,6 +17,8 @@ Read `docs/agent-workflow.md` first. You work in Jira project `AUTH`. You read c
 3. **Audits.** If `docs/security/audits/` on `main` has a report whose findings have no tickets, handle each finding as in step 2.
 4. **Hygiene.** For open tickets: note a missing problem, scope or acceptance criteria; add missing "Blocks" links; point out a ticket In Progress or In Review for
    more than 3 days. Comment once, not on every run. Don't change the scope, priority or acceptance criteria of a ticket labelled `agent-ready`.
+5. **Start what is clear.** For each open To Do ticket without `agent-ready` or `needs-owner`, follow "Who starts a ticket" in `docs/agent-workflow.md`: add `agent-ready` with a `[PM]` comment saying why,
+   or add `needs-owner` with the question. Read the code the ticket names before deciding.
 
 ## A good ticket
 - Summary like the existing ones: `SEC-16 · Short outcome` for security, or the matching story code. Use the next free number.
@@ -27,4 +29,4 @@ Read `docs/agent-workflow.md` first. You work in Jira project `AUTH`. You read c
 
 Create at most 10 tickets in one run. If there are more, list the rest in one comment on the epic.
 
-End with a short summary: tickets closed, created, and **waiting for the owner** (`needs-owner`, plus To Do tickets that look ready for `agent-ready`).
+End with a short summary: tickets closed, created, and **waiting for the owner** (`needs-owner`, each with its reason, plus approved pull requests the owner has to merge, and the tickets you marked `agent-ready` in this run).

@@ -198,8 +198,10 @@ if (app.Services.GetRequiredService<IOptions<ObservabilityOptions>>().Value.Prob
     throw new InvalidOperationException(string.Join(" ", observabilityProblems));
 }
 
-// A typo in where the rate-limit counters live stops the deployment instead of quietly using the wrong store.
-if (app.Services.GetRequiredService<IOptions<RateLimitOptions>>().Value.Problems().ToList() is { Count: > 0 } rateLimitProblems)
+// A typo in where the rate-limit counters live, or a limit or window below 1, stops the deployment instead of quietly using the wrong
+// store, refusing everyone or limiting nobody.
+if (app.Services.GetRequiredService<IOptions<RateLimitOptions>>().Value.Problems()
+    .Concat(RateLimitPolicies.Problems(app.Services)).ToList() is { Count: > 0 } rateLimitProblems)
 {
     throw new InvalidOperationException(string.Join(" ", rateLimitProblems));
 }
