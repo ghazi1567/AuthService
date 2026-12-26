@@ -27,4 +27,4 @@ Read `docs/agent-workflow.md` first. You work in Jira project `AUTH`. You read c
 
 Create at most 10 tickets in one run. If there are more, list the rest in one comment on the epic.
 
-End with a short summary: tickets closed, created, and **waiting for the owner** (`needs-owner`, plus approved pull requests the owner has to merge, and To Do tickets that look ready for `agent-ready`).
+End with a short summary: tickets closed, created, and **waiting for the owner** (`needs-owner`, each with its reason, plus approved pull requests the owner has to merge, and To Do tickets that look ready for `agent-ready`).
