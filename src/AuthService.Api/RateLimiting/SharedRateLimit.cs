@@ -38,6 +38,10 @@ public readonly record struct RateLimitRule(string Key, int Limit, TimeSpan Wind
 /// </summary>
 public static class RateLimitPolicies
 {
+    /// <summary>The longest window: one day (SEC-27). Far larger values overflow the in-memory store, so nobody is
+    /// limited, or in PostgreSQL lock a caller out for years.</summary>
+    public const int MaxWindowMinutes = 1440;
+
     public static RateLimitRule Resolve(string policy, HttpContext httpContext)
     {
         var services = httpContext.RequestServices;
@@ -79,7 +83,8 @@ public static class RateLimitPolicies
 
     /// <summary>
     /// Reasons the limits are unusable (SEC-02). A limit below 1 refuses everyone, and a window below 1 minute is over at once, so
-    /// nobody is limited; either stops the deployment instead. Every setting that <see cref="Resolve"/> reads belongs here too.
+    /// nobody is limited; either stops the deployment instead, as does a window above <see cref="MaxWindowMinutes"/> (SEC-27). Every
+    /// setting that <see cref="Resolve"/> reads belongs here too.
     /// </summary>
     public static IEnumerable<string> Problems(IServiceProvider services)
     {
@@ -103,7 +108,19 @@ public static class RateLimitPolicies
             ($"{EmailVerificationOptions.SectionName}:{nameof(resend.ResendIpWindowMinutes)}", resend.ResendIpWindowMinutes),
         ];
 
-        return settings.Where(setting => setting.Value < 1).Select(setting => $"{setting.Setting} is {setting.Value}, which must be at least 1.");
+        (string Setting, int Value)[] windows =
+        [
+            ($"{LoginProtectionOptions.SectionName}:{nameof(login.IpWindowMinutes)}", login.IpWindowMinutes),
+            ($"{PasswordResetOptions.SectionName}:{nameof(reset.IpWindowMinutes)}", reset.IpWindowMinutes),
+            ($"{ApplicationCredentialOptions.SectionName}:{nameof(token.TokenIpWindowMinutes)}", token.TokenIpWindowMinutes),
+            ($"{TokenExchangeOptions.SectionName}:{nameof(exchange.UserWindowMinutes)}", exchange.UserWindowMinutes),
+            ($"{EmailVerificationOptions.SectionName}:{nameof(resend.ResendIpWindowMinutes)}", resend.ResendIpWindowMinutes),
+        ];
+
+        return settings.Where(setting => setting.Value < 1)
+            .Select(setting => $"{setting.Setting} is {setting.Value}, which must be at least 1.")
+            .Concat(windows.Where(window => window.Value > MaxWindowMinutes)
+                .Select(window => $"{window.Setting} is {window.Value}, which must be at most {MaxWindowMinutes}."));
     }
 
     /// <summary>

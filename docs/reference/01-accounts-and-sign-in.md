@@ -422,7 +422,7 @@ Background workers: `RateLimitCleanupWorker` deletes counters whose window ended
 | `Auth:LoginProtection:IpLimit` (`Auth__LoginProtection__IpLimit`) | 20 | `LoginProtectionOptions` | Login requests per IP per window. |
 | `Auth:LoginProtection:IpWindowMinutes` (`Auth__LoginProtection__IpWindowMinutes`) | 1 | `LoginProtectionOptions` | Window length. |
 | `Auth:RateLimit:Store` (`Auth__RateLimit__Store`) | `Postgres` | `RateLimitOptions` | `Memory` makes counts per process: with N instances the effective limit is N times higher and a restart clears it. Any other value stops startup. |
-| `Auth:RateLimit:CleanupSeconds` (`Auth__RateLimit__CleanupSeconds`) | 60 | `RateLimitOptions` | How often expired counters are purged. Below 1 stops startup. |
+| `Auth:RateLimit:CleanupSeconds` (`Auth__RateLimit__CleanupSeconds`) | 60 | `RateLimitOptions` | How often expired counters are purged. Accepted: 1 to 86400; anything else stops startup. |
 | `Auth:Proxy:TrustedProxies` / `TrustedNetworks` (`Auth__Proxy__TrustedProxies__0`, `Auth__Proxy__TrustedNetworks__0`) and `Auth:Proxy:ForwardLimit` (`Auth__Proxy__ForwardLimit`) | empty; 1 (allowed 1 to 10) | `src/AuthService.Api/Common/ProxyOptions.cs` | **Critical when behind a proxy or load balancer.** Only from a listed proxy is `X-Forwarded-For` believed. Unlisted, every user shares the proxy's address and the 20-per-minute budget. A typo stops startup. |
 
 ### Failure modes and production debugging
@@ -1008,7 +1008,7 @@ Likely production causes and how to confirm:
 | `GET /api/auth/tenant/me` returns 403 | An identity token was sent instead of a tenant-admin token | `TenantAuthorization.TenantContext` | Token needs `aud` = `auth-service-tenant` and a `tid`; obtain through token exchange. |
 | Signup returns 500 | Database error part-way (rolled back), or migration missing | `SignupService.SignUpAsync`; application log | Postgres error text; row counts unchanged. |
 | `refresh_tokens` table is very large | Rotated tokens are never purged | `RefreshTokenConfiguration`; no cleanup worker | `SELECT count(*), count(*) FILTER (WHERE expires_at < now()) FROM refresh_tokens;` |
-| API will not start after a configuration change | Key encryption secret missing or wrong, bad `Auth:Proxy`, bad `Auth:RateLimit:Store`, a rate limit or window below 1 | `KeyEncryption` constructor; `Program.cs` startup checks | Startup exception text names the setting. |
+| API will not start after a configuration change | Key encryption secret missing or wrong, bad `Auth:Proxy`, bad `Auth:RateLimit:Store`, a rate limit or window below 1, or a window above 1440 minutes | `KeyEncryption` constructor; `Program.cs` startup checks | Startup exception text names the setting. |
 
 ## Highest-risk areas in this part
 
