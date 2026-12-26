@@ -35,7 +35,7 @@ priority, then the lowest key. If there is none, the run is finished.
 
 1. Move it to In Progress and comment that you started, with the branch name.
 2. Read the ticket, its comments, the matching reference part, decisions, code and tests. Check that the problem still exists on `main`.
-3. `agent-ready` is the owner's approval of the design in the ticket. If the work needs something the ticket doesn't cover (a breaking API change, a new dependency, a destructive
+3. `agent-ready` settles the design in the ticket (see "Who starts a ticket" in `docs/agent-workflow.md`). If the work needs something the ticket doesn't cover (a breaking API change, a new dependency, a destructive
    migration, a different design), write the options and your recommendation on the ticket, add `needs-owner`, move it back to To Do and take the next one.
 4. Branch `claude/AUTH-<nn>-short-name` from the latest `main`. For a bug, write the failing test first. Stay inside the ticket's scope.
 5. Run the checks, then open a pull request into `main`: title `AUTH-<nn> Summary`, the repository's template, and a table of each acceptance criterion with its evidence
