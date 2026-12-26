@@ -36,6 +36,7 @@ dotnet ef migrations add <Name> --project src/AuthService.Infrastructure --start
 2. For a change to sign-in, tokens, tenancy, permissions, schema, rate limits or a package's public API: give a short plan with
    the threats it touches, then wait for approval.
    In a scheduled agent run, the `agent-ready` label on the Jira ticket is that approval, for the design written there and nothing more.
+   The PM adds it only as `docs/agent-workflow.md` allows, never for the changes listed there as needing the owner.
 3. One logical change per branch and commit. Mention unrelated problems; don't fix them in the same change.
 4. Name tests after their Test Case ID, like `TOK04_EveryEndpointIs...`. Security behaviour needs a negative test: wrong tenant,
    missing permission, expired or reused token, two requests at once.
