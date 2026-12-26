@@ -8,6 +8,8 @@ disable-model-invocation: true
 Read `docs/agent-workflow.md`, `CLAUDE.md`, `.claude/rules/` and `docs/decisions/README.md` from `main` first. You review and merge. You never write or push code; updating a branch from `main` (see Merge) is the only exception.
 
 ## Which pull request
+First remove any `needs-owner` that was only about CI, as `docs/agent-workflow.md` allows under "When an agent adds `needs-owner`".
+
 The one that triggered this run. On a scheduled run: every open, non-draft pull request from a `claude/AUTH-*` branch in this repository, into `main`. Skip one that has `needs-owner` or
 `rework-in-progress`, or whose current commit you already reviewed (your reviews name the commit). Do review again one that you approved with `Merge: Architect` and that is still open.
 
@@ -17,7 +19,7 @@ The one that triggered this run. On a scheduled run: every open, non-draft pull 
 3. **Architecture:** existing patterns, accepted decisions, dependencies, API and package contracts, migrations that work while the old version still runs.
 4. **Security:** run the `security-auditor` agent on the changed files. Check every finding yourself.
 5. **Correctness:** simultaneous requests, failure paths, limits, cancelled requests, and missing tests.
-6. **Checks:** build and test the branch, and read the CI result. Red or missing CI is never approved. If CI is still running, wait up to 20 minutes, then stop without a verdict; the next scheduled run continues.
+6. **Checks:** build and test the branch, and read the CI result. Red or missing CI is never approved: follow "Red CI" in `docs/agent-workflow.md`. After a re-run, wait for it as for running CI. If CI is still running, wait up to 20 minutes, then stop without a verdict; the next scheduled run continues.
 7. **Scope:** anything the ticket didn't ask for must be removed or explained. Any change to `CLAUDE.md`, `.claude/`, `docs/agent-workflow.md`, `.github/`, `deploy/` or a test that was weakened needs the
    owner: say so clearly and add `needs-owner`, unless the ticket asks for exactly that change. The owner merges it either way.
 
