@@ -62,7 +62,8 @@ Show the real command results. If something could not run, say so.
 
 ## Agent team
 Three scheduled tasks work from Jira: PM, Developer and Solution Architect. The workflow, labels and limits are in
-`docs/agent-workflow.md`. Agents never merge; the owner does.
+`docs/agent-workflow.md`. Only the Architect agent merges, and only what
+`docs/agent-workflow.md` allows; the owner merges the rest.
 
 ## Audits
 - Each security-relevant change: the `security-auditor` agent on the diff. Monthly and before each release: `/security-audit full`.
