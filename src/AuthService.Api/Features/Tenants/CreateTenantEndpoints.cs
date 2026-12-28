@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using AuthService.Api.Common;
 using AuthService.Api.Features.Signup;
+using AuthService.Api.RateLimiting;
 using AuthService.Api.Tokens;
 
 namespace AuthService.Api.Features.Tenants;
@@ -9,9 +10,11 @@ public static class CreateTenantEndpoints
 {
     public const string Route = "/api/auth/tenants";
 
+    public const string RateLimitPolicy = "create-tenant";
+
     public static IEndpointRouteBuilder MapCreateTenant(this IEndpointRouteBuilder app)
     {
-        app.MapPost(Route, CreateTenantAsync).RequireAuthorization(IdentityAuthentication.PolicyName);
+        app.MapPost(Route, CreateTenantAsync).RequireAuthorization(IdentityAuthentication.PolicyName).RequireSharedRateLimit(RateLimitPolicy);
         return app;
     }
 

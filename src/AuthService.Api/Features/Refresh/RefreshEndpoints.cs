@@ -1,4 +1,5 @@
 using AuthService.Api.Common;
+using AuthService.Api.RateLimiting;
 
 namespace AuthService.Api.Features.Refresh;
 
@@ -6,9 +7,11 @@ public static class RefreshEndpoints
 {
     public const string Route = "/api/auth/refresh";
 
+    public const string RateLimitPolicy = "refresh";
+
     public static IEndpointRouteBuilder MapRefresh(this IEndpointRouteBuilder app)
     {
-        app.MapPost(Route, RefreshAsync).AllowAnonymous();
+        app.MapPost(Route, RefreshAsync).AllowAnonymous().RequireSharedRateLimit(RateLimitPolicy);
         return app;
     }
 

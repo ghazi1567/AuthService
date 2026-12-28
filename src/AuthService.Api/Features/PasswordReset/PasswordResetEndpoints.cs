@@ -7,12 +7,14 @@ public static class PasswordResetEndpoints
 {
     public const string ForgotRoute = "/api/auth/password/forgot";
     public const string ResetRoute = "/api/auth/password/reset";
-    public const string RateLimitPolicy = "password-reset";
+    public const string ForgotRateLimitPolicy = "password-forgot";
+
+    public const string ResetRateLimitPolicy = "password-reset";
 
     public static IEndpointRouteBuilder MapPasswordReset(this IEndpointRouteBuilder app)
     {
-        app.MapPost(ForgotRoute, ForgotAsync).AllowAnonymous().RequireSharedRateLimit(RateLimitPolicy);
-        app.MapPost(ResetRoute, ResetAsync).AllowAnonymous().RequireSharedRateLimit(RateLimitPolicy);
+        app.MapPost(ForgotRoute, ForgotAsync).AllowAnonymous().RequireSharedRateLimit(ForgotRateLimitPolicy);
+        app.MapPost(ResetRoute, ResetAsync).AllowAnonymous().RequireSharedRateLimit(ResetRateLimitPolicy);
         return app;
     }
 

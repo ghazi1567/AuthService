@@ -192,7 +192,7 @@ POST https://<auth-host>/api/auth/logout          { "refreshToken": "..." }     
 - Sign-up (`POST /api/auth/signup`), email verification and password reset are Auth Service features with their own screens in the
   console. If you build your own screens you call those endpoints too; the console's versions are the reference
   ([reference part 1](reference/01-accounts-and-sign-in.md)). A person who has no verified email cannot sign in.
-- Login and token exchange are **rate limited** (the exchange allows 30 per person per minute). On `429` honour `Retry-After`.
+- Login and token exchange are **rate limited** (the exchange allows 30 per person per minute). On `429` honour `Retry-After`. API key validation is limited too, to 6000 per product per minute: refuse keys that are obviously not keys before calling.
 
 ## 4. Step 3: check every request
 

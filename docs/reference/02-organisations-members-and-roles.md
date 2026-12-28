@@ -45,8 +45,8 @@ Rules:
 - **A person whose every membership is Disabled cannot create an organisation** (`403` `account_disabled`). Without this, a token
   issued before the person was disabled could be used to give them a fresh Active membership. `AccountAccess.IsDisabled` is true only
   when the person has at least one membership and all are Disabled. An Invited-only person is not "disabled".
-- **Names are not unique** and there is no limit on how many organisations one person can create. I found no rate limit on the
-  endpoint (only login, password reset, email-verification resend, token exchange and service tokens use `RequireSharedRateLimit`).
+- **Names are not unique** and there is no cap on how many organisations one person can own. Creating them is limited to 10 an hour per
+  person (`Auth:RateLimit:CreateTenantUserLimit`, policy `create-tenant`, SEC-04).
 - **Reading the profile (TEN-05).** `GET /api/auth/tenant/me` returns `{id, name, status, createdAt}` for the tenant in the token's
   `tid` claim. A tenant id in the path, query string or body is never read (tests `AUTH_TC13_...` and `TEN05_...`). No permission is
   needed beyond holding a tenant-admin token.
@@ -169,7 +169,7 @@ Older tests do that with `ExecuteUpdateAsync`.)
 - **Fixed (AUTH-268, decision 0013):** suspension has an endpoint, an audit entry (with a reason code) and a platform console screen, and a
   tenant-admin token no longer outlives it. Open: products are not told by a webhook when an organisation is suspended or reactivated; the
   reason is one of six codes, not free text.
-- **Assumption (confirm):** unlimited organisations per person is intended. The code has no cap and no comment saying either way.
+- **Assumption (confirm):** no cap on organisations per person is intended. Only the rate limit (10 an hour) applies, and no comment says either way.
 
 ---
 
@@ -538,7 +538,7 @@ Edge cases and half-states:
   and rejects a password (`401 login_required`, `400 password_not_allowed`). The web page handles the existing-person path.
   This follows from `AcceptInvitationService`; I did not find a test for it.
 - **Spam filters / wrong `PublicBaseUrl`:** the invite exists (`201`) but the person never receives a working link.
-- The accept endpoint is anonymous and has no rate limit. Guessing the token is not realistic: `SecretToken.NewValue()` is 256 bits of randomness.
+- The accept endpoint is anonymous and limited per IP address to 30 calls a minute (policy `accept-invitation`, SEC-04). Sending invitations is limited per person to 100 per 10 minutes (policy `invite`; per person, so that a member who may not invite cannot use up anyone else's budget). Guessing the token is not realistic: `SecretToken.NewValue()` is 256 bits of randomness.
 
 Likely causes and how to confirm:
 
@@ -1124,7 +1124,7 @@ WHERE x.tenant_id = '<tenant>' AND x.application_id = '<application>' ORDER BY u
 
 - **Assumption (confirm):** suspension and reactivation of an organisation are meant to be done by an operator directly in the database
   for now (no endpoint exists; tests set the status in SQL).
-- **Assumption (confirm):** unlimited organisations per person, with no rate limit on `POST /api/auth/tenants`, is intended.
+- **Assumption (confirm):** no cap on organisations per person, beyond the 10 an hour rate limit, is intended.
 - **Assumption (confirm):** the web console never needs more than 10,000 rows per list (`AuthApiClient.GetAllAsync`: 200 x 50).
 - **Assumption (confirm):** "only an Owner changes Owners" was meant to cover enabling a Disabled Owner and disabling an Invited Owner
   (`MembersService.SetStatusAsync` checks Owners only when disabling an Active one).

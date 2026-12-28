@@ -164,7 +164,7 @@ Bound to `Auth:Webhooks` (`WebhookOptions`). Webhooks tell a product about subsc
 
 ## Rate limits
 
-The five policies and their behaviour are explained in [05](05-platform-and-cross-cutting.md#rate-limiting). Every per-policy limit and
+The policies and their behaviour are explained in [05](05-platform-and-cross-cutting.md#rate-limiting). Every per-policy limit and
 window must be at least 1; anything lower stops startup with, for example, `Auth:LoginProtection:IpLimit is 0, which must be at least 1.` A window can be at most 1440 minutes (one day); anything higher stops startup with, for example, `Auth:LoginProtection:IpWindowMinutes is 1441, which must be at most 1440.`
 "One IP" below means one IPv4 address, or one IPv6 /64.
 
@@ -174,7 +174,7 @@ window must be at least 1; anything lower stops startup with, for example, `Auth
 | `Auth:RateLimit:CleanupSeconds` | `60` | No. Accepted: 1 to 86400 (one day); anything else stops startup, naming the setting | How often expired counters are removed (kept one minute past their window) | |
 | `Auth:LoginProtection:IpLimit` | `20` | No. Less than 1 stops startup | `POST /api/auth/login` requests one IP may make per window, across all accounts | Large values disable the per-IP protection (the tests use 1000) |
 | `Auth:LoginProtection:IpWindowMinutes` | `1` | No. Accepted: 1 to 1440; anything else stops startup | Window for the login limit | |
-| `Auth:PasswordReset:IpLimit` | `10` | No. Less than 1 stops startup | Requests one IP may make to forgot and reset (one shared counter) per window | |
+| `Auth:PasswordReset:IpLimit` | `10` | No. Less than 1 stops startup | Requests one IP may make to forgot, and separately to reset, per window | |
 | `Auth:PasswordReset:IpWindowMinutes` | `10` | No. Accepted: 1 to 1440; anything else stops startup | Window for the reset limit | |
 | `Auth:Applications:TokenIpLimit` | `60` | No. Less than 1 stops startup | `POST /api/auth/token` requests one IP may make per window, across all products | |
 | `Auth:Applications:TokenIpWindowMinutes` | `1` | No. Accepted: 1 to 1440; anything else stops startup | Window for the service-token limit | |
@@ -182,6 +182,20 @@ window must be at least 1; anything lower stops startup with, for example, `Auth
 | `Auth:TokenExchange:UserWindowMinutes` | `1` | No. Accepted: 1 to 1440; anything else stops startup | Window for the exchange limit | |
 | `Auth:EmailVerification:ResendIpLimit` | `10` | No. Less than 1 stops startup | Verification-resend requests one IP may make per window | |
 | `Auth:EmailVerification:ResendIpWindowMinutes` | `10` | No. Accepted: 1 to 1440; anything else stops startup | Window for the resend limit | |
+| `Auth:RateLimit:RefreshIpLimit` | `600` | No. Less than 1 stops startup | `POST /api/auth/refresh` calls one IP may make per window | |
+| `Auth:RateLimit:RefreshIpWindowMinutes` | `1` | No. Accepted: 1 to 1440; anything else stops startup | Window for `RefreshIpLimit` | |
+| `Auth:RateLimit:LogoutIpLimit` | `300` | No. Less than 1 stops startup | `POST /api/auth/logout` calls one IP may make per window | |
+| `Auth:RateLimit:LogoutIpWindowMinutes` | `1` | No. Accepted: 1 to 1440; anything else stops startup | Window for `LogoutIpLimit` | |
+| `Auth:RateLimit:VerifyEmailIpLimit` | `30` | No. Less than 1 stops startup | `POST /api/auth/email/verify` calls one IP may make per window | |
+| `Auth:RateLimit:VerifyEmailIpWindowMinutes` | `1` | No. Accepted: 1 to 1440; anything else stops startup | Window for `VerifyEmailIpLimit` | |
+| `Auth:RateLimit:AcceptInvitationIpLimit` | `30` | No. Less than 1 stops startup | `POST /api/auth/invitations/accept` calls one IP may make per window | |
+| `Auth:RateLimit:AcceptInvitationIpWindowMinutes` | `1` | No. Accepted: 1 to 1440; anything else stops startup | Window for `AcceptInvitationIpLimit` | |
+| `Auth:RateLimit:CreateTenantUserLimit` | `10` | No. Less than 1 stops startup | Organisations one person may create per window | |
+| `Auth:RateLimit:CreateTenantUserWindowMinutes` | `60` | No. Accepted: 1 to 1440; anything else stops startup | Window for `CreateTenantUserLimit` | |
+| `Auth:RateLimit:InviteUserLimit` | `100` | No. Less than 1 stops startup | Invitations one person may send per window | |
+| `Auth:RateLimit:InviteUserWindowMinutes` | `10` | No. Accepted: 1 to 1440; anything else stops startup | Window for `InviteUserLimit` | |
+| `Auth:RateLimit:ApiKeyValidationProductLimit` | `6000` | No. Less than 1 stops startup | API key validations one product may make per window | |
+| `Auth:RateLimit:ApiKeyValidationProductWindowMinutes` | `1` | No. Accepted: 1 to 1440; anything else stops startup | Window for `ApiKeyValidationProductLimit` | |
 
 ---
 

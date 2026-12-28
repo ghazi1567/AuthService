@@ -226,7 +226,7 @@ Review these first, most risky first. Each links to the part that explains it. T
    [4](04-tokens-keys-and-the-authorization-package.md), [2](02-organisations-members-and-roles.md), [3](03-products-and-subscriptions.md).
 5. **Signing-key lifecycle has no self-repair.** If no key is signing (the worker was down past a key's end, or rows are inconsistent), login and
    exchange fail and nothing fixes it. An emergency rotation is instant only on the instance that handled it. Part [4](04-tokens-keys-and-the-authorization-package.md).
-6. **Rate limiting fails closed on the database.** A missed migration or a database fault turns five core endpoints into 503. Deploy order
+6. **Rate limiting fails closed on the database.** A missed migration or a database fault turns every rate-limited endpoint into 503. Deploy order
    (migrate first) matters. Part [5](05-platform-and-cross-cutting.md).
 7. **Tenant isolation rests on hand-written `tenant_id` conditions.** There is no global query filter or row-level security, so one new query that
    omits the condition is a data leak. Review every new tenant-scoped endpoint against the isolation tests (`Tok04`). Part [4](04-tokens-keys-and-the-authorization-package.md).
