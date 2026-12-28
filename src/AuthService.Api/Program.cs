@@ -212,7 +212,7 @@ if (app.Services.GetRequiredService<IOptions<LoginProtectionOptions>>().Value.Pr
     throw new InvalidOperationException(string.Join(" ", lockoutProblems));
 }
 
-// A signing-key refresh interval too large for the worker to wait would leave it spinning and never refreshing keys.
+// A signing-key refresh interval too large for the worker to wait would leave it spinning. The cap is well inside that.
 if (app.Services.GetRequiredService<IOptions<IdentityTokenOptions>>().Value.Problems().ToList() is { Count: > 0 } tokenProblems)
 {
     throw new InvalidOperationException(string.Join(" ", tokenProblems));

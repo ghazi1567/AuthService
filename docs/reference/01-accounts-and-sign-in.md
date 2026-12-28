@@ -42,7 +42,8 @@ Terms used in this part:
   (`JsonStringEnumConverter`).
 - All defaults below live in the options classes, not in `appsettings.json` (which holds only logging settings).
   Settings are bound with `Configure<...>(GetSection(...))` in `Program.cs` and are **not validated at startup** (only `Auth:Proxy`,
-  `Auth:RateLimit`, `Observability`, the rate limits and their windows, and `Auth:LoginProtection:MaxFailedAttempts` and `LockoutMinutes` are).
+  `Auth:RateLimit`, `Observability`, the rate limits and their windows, the maximum of `Auth:Tokens:SigningKeyRefreshSeconds`, and
+  `Auth:LoginProtection:MaxFailedAttempts` and `LockoutMinutes` are).
   A nonsense value in another setting, such as `Auth:PasswordReset:TokenMinutes=0`, is accepted.
 
 ---

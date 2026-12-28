@@ -88,7 +88,7 @@ Secrets in this document: `Auth:Tokens:KeyEncryptionKey`, `Email:BrevoApiKey`, t
 
 ## Tokens and keys
 
-Bound to `Auth:Tokens` (`IdentityTokenOptions`), plus two grace periods that follow the same pattern. None of these is validated.
+Bound to `Auth:Tokens` (`IdentityTokenOptions`), plus two grace periods that follow the same pattern. Only the maximum of `SigningKeyRefreshSeconds` is checked.
 
 | Setting (colon / environment) | Default | Required | What it controls and what changes if it differs | Danger |
 |---|---|---|---|---|
