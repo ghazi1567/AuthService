@@ -115,7 +115,10 @@ public sealed class PlatformPlansPageTests
 
         var posted = await PortalForms.PostAsync(client, $"{PagePath}/new", "plan", new Dictionary<string, string?>
         {
-            ["key"] = "Scale", ["name"] = "Scale", ["value.contacts.reachable"] = "250,000", ["unlimited.storage.assets"] = "true",
+            ["key"] = "Scale",
+            ["name"] = "Scale",
+            ["value.contacts.reachable"] = "250,000",
+            ["unlimited.storage.assets"] = "true",
         });
 
         api.EntitlementCalls.Single(call => call.Method == "POST").Body
