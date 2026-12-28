@@ -57,8 +57,8 @@ Rules that matter:
 - Containers listen on port 8080 (the .NET default for containers, per the `Dockerfile` comments). Only the proxy publishes ports.
 - **Startup checks.** The API stops at startup, with an exception that names the setting, for: a missing connection string, a missing or
   malformed key-encryption key (outside Development and Testing), a missing or unsupported email provider, an incomplete Brevo setup, a bad
-  `Auth:Proxy`, `Observability:AllowedNetworks` or `Auth:RateLimit` value, a rate limit or window below 1, or
-  `Auth:LoginProtection:MaxFailedAttempts` or `LockoutMinutes` below 1. The web console stops for a missing or malformed
+  `Auth:Proxy`, `Observability:AllowedNetworks` or `Auth:RateLimit` value, a rate limit or window below 1, a rate-limit window or cleanup
+  interval above its maximum, or `Auth:LoginProtection:MaxFailedAttempts` or `LockoutMinutes` below 1. The web console stops for a missing or malformed
   `AuthService:Api:BaseUrl`, a bad `AuthService:Proxy`, or a bad `AuthService:Session` value. Most other numeric settings are **not validated**, so
   a nonsense value (zero, negative) is accepted silently.
 
@@ -165,23 +165,23 @@ Bound to `Auth:Webhooks` (`WebhookOptions`). Webhooks tell a product about subsc
 ## Rate limits
 
 The five policies and their behaviour are explained in [05](05-platform-and-cross-cutting.md#rate-limiting). Every per-policy limit and
-window must be at least 1; anything lower stops startup with, for example, `Auth:LoginProtection:IpLimit is 0, which must be at least 1.`
+window must be at least 1; anything lower stops startup with, for example, `Auth:LoginProtection:IpLimit is 0, which must be at least 1.` A window can be at most 1440 minutes (one day); anything higher stops startup with, for example, `Auth:LoginProtection:IpWindowMinutes is 1441, which must be at most 1440.`
 "One IP" below means one IPv4 address, or one IPv6 /64.
 
 | Setting (colon / environment) | Default | Required | What it controls and what changes if it differs | Danger |
 |---|---|---|---|---|
 | `Auth:RateLimit:Store` / `Auth__RateLimit__Store` | `Postgres` | No. Any other value, **including blank**, stops startup: `Auth:RateLimit:Store is '<x>', which must be 'Postgres' or 'Memory'.` | `Postgres`: counters in `rate_limit_counters`, shared by every instance. `Memory`: per process (development, tests, one instance). `appsettings.Development.json` sets `Memory` | With `Memory` and several instances each limit is multiplied by the number of instances, and a restart clears counts. With `Postgres`, a missing table or database fault makes limited endpoints answer `503` |
-| `Auth:RateLimit:CleanupSeconds` | `60` | No. Less than 1 stops startup: `Auth:RateLimit:CleanupSeconds must be at least 1.` | How often expired counters are removed (kept one minute past their window) | |
+| `Auth:RateLimit:CleanupSeconds` | `60` | No. Accepted: 1 to 86400 (one day); anything else stops startup, naming the setting | How often expired counters are removed (kept one minute past their window) | |
 | `Auth:LoginProtection:IpLimit` | `20` | No. Less than 1 stops startup | `POST /api/auth/login` requests one IP may make per window, across all accounts | Large values disable the per-IP protection (the tests use 1000) |
-| `Auth:LoginProtection:IpWindowMinutes` | `1` | No. Less than 1 stops startup | Window for the login limit | |
+| `Auth:LoginProtection:IpWindowMinutes` | `1` | No. Accepted: 1 to 1440; anything else stops startup | Window for the login limit | |
 | `Auth:PasswordReset:IpLimit` | `10` | No. Less than 1 stops startup | Requests one IP may make to forgot and reset (one shared counter) per window | |
-| `Auth:PasswordReset:IpWindowMinutes` | `10` | No. Less than 1 stops startup | Window for the reset limit | |
+| `Auth:PasswordReset:IpWindowMinutes` | `10` | No. Accepted: 1 to 1440; anything else stops startup | Window for the reset limit | |
 | `Auth:Applications:TokenIpLimit` | `60` | No. Less than 1 stops startup | `POST /api/auth/token` requests one IP may make per window, across all products | |
-| `Auth:Applications:TokenIpWindowMinutes` | `1` | No. Less than 1 stops startup | Window for the service-token limit | |
+| `Auth:Applications:TokenIpWindowMinutes` | `1` | No. Accepted: 1 to 1440; anything else stops startup | Window for the service-token limit | |
 | `Auth:TokenExchange:UserLimit` | `30` | No. Less than 1 stops startup | Token exchanges one signed-in person may make per window | A looping client could starve the database if set very high |
-| `Auth:TokenExchange:UserWindowMinutes` | `1` | No. Less than 1 stops startup | Window for the exchange limit | |
+| `Auth:TokenExchange:UserWindowMinutes` | `1` | No. Accepted: 1 to 1440; anything else stops startup | Window for the exchange limit | |
 | `Auth:EmailVerification:ResendIpLimit` | `10` | No. Less than 1 stops startup | Verification-resend requests one IP may make per window | |
-| `Auth:EmailVerification:ResendIpWindowMinutes` | `10` | No. Less than 1 stops startup | Window for the resend limit | |
+| `Auth:EmailVerification:ResendIpWindowMinutes` | `10` | No. Accepted: 1 to 1440; anything else stops startup | Window for the resend limit | |
 
 ---
 
