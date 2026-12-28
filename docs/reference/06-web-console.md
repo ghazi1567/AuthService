@@ -672,7 +672,7 @@ login; all validate the anti-forgery token first, and a failure is an empty HTTP
 
 | Verb and route | Handler | API call | Result redirect |
 |---|---|---|---|
-| `POST /console/{t}/members/{m}/status` (`status` = `Active` or `Disabled`, else 400) | `SetMemberStatusAsync` | `PATCH .../members/{m}` | `?notice=enabled\|disabled&m=` or `?error=<code>&m=` |
+| `POST /console/{t}/members/{m}/status` (`status` = `Active` or `Disabled`, else 400) | `SetMemberStatusAsync` | `PATCH .../members/{m}` | `?notice=enabled\|disabled\|invited&m=` (`invited`: the API answered `Invited` because the person never accepted) or `?error=<code>&m=` |
 | `POST /console/{t}/invitations/{m}/resend` | `ResendInvitationAsync` | `POST .../invitations/{m}/resend` | `?notice=resent&m=`, or `?error=resend_too_soon&m=&wait=` (also `invitation_not_pending`, `no_seat_available`, `not_found`, `forbidden`, `unavailable`) |
 | `POST /console/{t}/invitations/{m}/revoke` | `RevokeInvitationAsync` | `DELETE .../invitations/{m}` | `?notice=revoked`, or `?error=invitation_not_pending`, `not_found`, `forbidden` or `unavailable` with `&m=` |
 | `POST /console/{t}/roles/{r}/delete` | `DeleteRoleAsync` | `DELETE /api/auth/roles/{r}` | `?notice=deleted`, or `?error=` |
