@@ -58,7 +58,7 @@ public sealed class AcceptInvitationService(
         }
 
         var membership = await db.TenantMemberships.AsNoTracking()
-            .SingleAsync(candidate => candidate.Id == invitation.MembershipId, cancellationToken);
+            .SingleAsync(candidate => candidate.TenantId == invitation.TenantId && candidate.Id == invitation.MembershipId, cancellationToken);
         if (membership.Status != MembershipStatus.Invited)
         {
             return new AcceptInvitationResult.Gone();
@@ -100,10 +100,12 @@ public sealed class AcceptInvitationService(
 
         // A link that was used, replaced by a resend, withdrawn or has expired is gone, whatever else changed.
         var stillOpen = await db.Invitations.AsNoTracking().AnyAsync(
-                candidate => candidate.Id == invitation.Id && candidate.TokenHash == hash && candidate.UsedAt == null && candidate.ExpiresAt > now,
+                candidate => candidate.TenantId == invitation.TenantId && candidate.Id == invitation.Id
+                    && candidate.TokenHash == hash && candidate.UsedAt == null && candidate.ExpiresAt > now,
                 cancellationToken)
             && await db.TenantMemberships.AsNoTracking().AnyAsync(
-                candidate => candidate.Id == membership.Id && candidate.Status == MembershipStatus.Invited, cancellationToken);
+                candidate => candidate.TenantId == invitation.TenantId && candidate.Id == membership.Id && candidate.Status == MembershipStatus.Invited,
+                cancellationToken);
         if (!stillOpen)
         {
             return new AcceptInvitationResult.Gone();
@@ -141,7 +143,8 @@ public sealed class AcceptInvitationService(
 
         // Claim the link with one conditional update, so two simultaneous acceptances cannot both succeed.
         var claimed = await db.Invitations
-            .Where(candidate => candidate.Id == invitation.Id && candidate.TokenHash == hash && candidate.UsedAt == null && candidate.ExpiresAt > now)
+            .Where(candidate => candidate.TenantId == invitation.TenantId && candidate.Id == invitation.Id
+                && candidate.TokenHash == hash && candidate.UsedAt == null && candidate.ExpiresAt > now)
             .ExecuteUpdateAsync(setters => setters.SetProperty(candidate => candidate.UsedAt, now), cancellationToken);
         if (claimed == 0)
         {
@@ -151,7 +154,7 @@ public sealed class AcceptInvitationService(
 
         // Only an Invited membership becomes Active: one disabled since the invitation was sent stays Disabled.
         var activated = await db.TenantMemberships
-            .Where(candidate => candidate.Id == membership.Id && candidate.Status == MembershipStatus.Invited)
+            .Where(candidate => candidate.TenantId == invitation.TenantId && candidate.Id == membership.Id && candidate.Status == MembershipStatus.Invited)
             .ExecuteUpdateAsync(setters => setters.SetProperty(candidate => candidate.Status, MembershipStatus.Active), cancellationToken);
         if (activated == 0)
         {
