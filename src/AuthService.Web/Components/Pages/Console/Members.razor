@@ -161,7 +161,7 @@ else
                                         <button type="button" class="btn btn-secondary btn-sm" disabled aria-disabled="true">Roles</button>
                                     </span>
                                 }
-                                @if (member.Status == "Active")
+                                @if (member.Status is "Active" or "Invited")
                                 {
                                     @if (canManage)
                                     {
@@ -207,7 +207,14 @@ else
                 <div class="modal-body">
                     <div class="icon-tile is-error"><Icon Name="alert-triangle" /></div>
                     <h2 id="disable-title" class="modal-title">Disable @(target.DisplayName ?? target.Email)?</h2>
-                    <p class="modal-text">They won't be able to sign in or open any product until you enable them again. Their roles and product access are kept, and their seats are freed.</p>
+                    @if (target.Status == "Invited")
+                    {
+                        <p class="modal-text">They won't be able to accept their invitation until you enable them again, and any seats it holds are freed. Disabling does not withdraw the invitation.</p>
+                    }
+                    else
+                    {
+                        <p class="modal-text">They won't be able to sign in or open any product until you enable them again. Their roles and product access are kept, and their seats are freed.</p>
+                    }
                 </div>
                 <form method="post" action="/console/@TenantId/members/@target.MembershipId/status" class="modal-foot">
                     <AntiforgeryToken />
@@ -325,7 +332,7 @@ else
         shown = [.. members.Where(Matches)];
         if (DisableId is { } id && canManage)
         {
-            confirming = members.FirstOrDefault(member => member.MembershipId == id && member.Status == "Active");
+            confirming = members.FirstOrDefault(member => member.MembershipId == id && member.Status is "Active" or "Invited");
         }
     }
 
@@ -355,7 +362,7 @@ else
                     inner.AddAttribute(3, nameof(AlertBanner.Class), "auth-alert");
                     inner.AddAttribute(4, nameof(AlertBanner.ChildContent), (RenderFragment)(body =>
                     {
-                        body.AddMarkupContent(0, "<p class=\"alert-body\">They can't sign in until you enable them again.</p>");
+                        body.AddMarkupContent(0, "<p class=\"alert-body\">They have no access to this organisation until you enable them again.</p>");
                         if (canManage && MemberId is { } id)
                         {
                             body.AddMarkupContent(1, $"<form method=\"post\" action=\"/console/{TenantId}/members/{id}/status\" class=\"inline-form\">");
@@ -383,7 +390,7 @@ else
                 Banner(builder, AlertKind.Error, "You can't disable the last Owner", $"{console?.TenantName} needs at least one Owner. Make someone else an Owner first.");
                 break;
             case (_, "membership_invited"):
-                Banner(builder, AlertKind.Warning, $"{name} hasn't accepted yet", "They become active when they accept their invitation, so there is nothing to enable or disable.");
+                Banner(builder, AlertKind.Warning, $"{name} hasn't accepted yet", "They become active when they accept their invitation, so they can't be enabled. You can disable them to block the invitation link.");
                 break;
             case (_, "no_seat_available"):
                 Banner(builder, AlertKind.Warning, $"{name} can't be enabled yet", $"There is no free seat{(string.IsNullOrWhiteSpace(Seats) ? "" : $" in {Seats}")}. Free a seat or raise the limit first.");
