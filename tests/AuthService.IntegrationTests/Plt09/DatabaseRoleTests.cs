@@ -54,6 +54,9 @@ public sealed class DatabaseRoleTests(PostgresContainerFixture postgres) : AuthA
     [InlineData("DROP TRIGGER audit_entries_append_only ON audit_entries")]
     [InlineData("ALTER TABLE audit_entries DISABLE TRIGGER ALL")]
     [InlineData("UPDATE audit_entries SET detail = 'changed'")]
+    [InlineData("DELETE FROM audit_entries")]
+    [InlineData("SELECT set_config('auth.audit_purge', 'on', false); DELETE FROM audit_entries")]
+    [InlineData("INSERT INTO audit_entries (id, occurred_at, action, actor_type) VALUES (gen_random_uuid(), now(), 'x', 'Anonymous') ON CONFLICT (id) DO UPDATE SET action = 'y'")]
     [InlineData("TRUNCATE audit_entries")]
     [InlineData("CREATE TABLE extra (id int)")]
     [InlineData("SET session_replication_role = replica")]
@@ -94,7 +97,7 @@ public sealed class DatabaseRoleTests(PostgresContainerFixture postgres) : AuthA
         await using var app = AuthDbContextRegistration.CreateAuthDbContext(AppConnectionString());
 
         var direct = await Should.ThrowAsync<PostgresException>(() => app.AuditEntries.ExecuteDeleteAsync(ct));
-        direct.MessageText.ShouldContain("append-only", Case.Insensitive);
+        direct.SqlState.ShouldBe(InsufficientPrivilege, direct.MessageText);
 
         (await new AuditRetention(app, Microsoft.Extensions.Options.Options.Create(new AuditOptions())).PurgeAsync(DateTimeOffset.UtcNow, ct)).ShouldBe(1);
 
@@ -102,6 +105,78 @@ public sealed class DatabaseRoleTests(PostgresContainerFixture postgres) : AuthA
         var cleanup = new DataCleanup(app, Microsoft.Extensions.Options.Options.Create(new CleanupOptions()), metrics, NullLogger<DataCleanup>.Instance);
         await Should.NotThrowAsync(() => cleanup.RunAsync(DateTimeOffset.UtcNow, ct));
     }
+
+    [Theory]
+    [InlineData("now() + interval '10 years'")]
+    [InlineData("now()")]
+    [InlineData("'infinity'")]
+    [InlineData("NULL")]
+    public async Task SEC28_ThePurgeFunctionRemovesNothingNewerThan30DaysWhateverItIsPassed(string olderThan)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await ApplyRolesAsync(ct);
+        await AddEntriesAsync(ct, ("test.yesterday", 1), ("test.29_days", 29), ("test.31_days", 31));
+
+        await PostgresContainerFixture.ExecuteAsync(AppConnectionString(), $"SELECT public.purge_audit_entries({olderThan})", ct);
+
+        // A null removes nothing at all.
+        string[] expected = olderThan == "NULL" ? ["test.29_days", "test.31_days", "test.yesterday"] : ["test.29_days", "test.yesterday"];
+        await WithDbAsync(async db =>
+            (await db.AuditEntries.Where(entry => entry.Action.StartsWith("test.")).Select(entry => entry.Action).ToListAsync(ct))
+                .Order(StringComparer.Ordinal).ShouldBe(expected));
+    }
+
+    [Fact]
+    public async Task SEC28_OnlyTheRestrictedRoleMayRunThePurgeFunction()
+    {
+        var ct = TestContext.Current.CancellationToken;
+
+        // As after a restore with --no-privileges, which leaves the function open to everyone until the script runs.
+        await PostgresContainerFixture.ExecuteAsync(Database.ConnectionString, "GRANT EXECUTE ON FUNCTION public.purge_audit_entries(timestamptz) TO PUBLIC", ct);
+        await ApplyRolesAsync(ct);
+        var other = $"other_{Guid.NewGuid():N}";
+        await PostgresContainerFixture.ExecuteAsync(Database.ConnectionString, $"CREATE ROLE {other} LOGIN PASSWORD '{RolePassword}'", ct);
+        var connection = new NpgsqlConnectionStringBuilder(Database.ConnectionString) { Username = other, Password = RolePassword, Pooling = false }.ConnectionString;
+        try
+        {
+            var refused = await Should.ThrowAsync<PostgresException>(() =>
+                PostgresContainerFixture.ExecuteAsync(connection, "SELECT public.purge_audit_entries(now())", ct));
+
+            refused.SqlState.ShouldBe(InsufficientPrivilege, refused.MessageText);
+        }
+        finally
+        {
+            await PostgresContainerFixture.ExecuteAsync(Database.ConnectionString, $"DROP ROLE {other}", ct);
+        }
+    }
+
+    [Fact]
+    public async Task SEC28_ARetentionShorterThanTheDatabaseAllowsStopsTheService()
+    {
+        var failure = await Should.ThrowAsync<Exception>(() => AuthApiHarness.CreateAsync(
+            Postgres, TestContext.Current.CancellationToken, new HarnessOptions { Settings = new() { ["Auth:Audit:RetentionDays"] = "29" } }));
+
+        var messages = new List<string>();
+        for (var inner = failure; inner is not null; inner = inner.InnerException)
+        {
+            messages.Add(inner.Message);
+        }
+
+        string.Join(" | ", messages).ShouldContain("Auth:Audit:RetentionDays is 29, which must be at least 30.");
+        new AuditOptions { RetentionDays = 30 }.Problems().ShouldBeEmpty();
+    }
+
+    private Task AddEntriesAsync(CancellationToken ct, params (string Action, int DaysOld)[] entries) => WithDbAsync(async db =>
+    {
+        db.AuditEntries.AddRange(entries.Select(entry => new AuditEntry
+        {
+            Id = Guid.CreateVersion7(),
+            OccurredAt = DateTimeOffset.UtcNow.AddDays(-entry.DaysOld),
+            ActorType = AuditActorType.Anonymous,
+            Action = entry.Action,
+        }));
+        await db.SaveChangesAsync(ct);
+    });
 
     [Fact]
     public async Task PLT09_ATableAddedByALaterMigrationCanBeUsedByTheRestrictedRole()

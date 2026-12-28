@@ -8,6 +8,9 @@ public sealed class AuditOptions
 {
     public const string SectionName = "Auth:Audit";
 
+    /// <summary>The database removes nothing newer than this, whatever it is asked (SEC-28), so a shorter retention could not be kept.</summary>
+    public const int MinRetentionDays = 30;
+
     /// <summary>How long audit entries are kept before they are deleted. One year (AUD-01).</summary>
     public int RetentionDays { get; set; } = 365;
 
@@ -16,9 +19,21 @@ public sealed class AuditOptions
 
     /// <summary>How often the retention job runs. Daily by default.</summary>
     public int RetentionCheckSeconds { get; set; } = 86_400;
+
+    /// <summary>Reasons the settings are unusable, checked at startup.</summary>
+    public IEnumerable<string> Problems()
+    {
+        if (RetentionDays < MinRetentionDays)
+        {
+            yield return $"{SectionName}:{nameof(RetentionDays)} is {RetentionDays}, which must be at least {MinRetentionDays}.";
+        }
+    }
 }
 
-/// <summary>Deletes audit entries older than the retention period: the only deletion the database allows.</summary>
+/// <summary>
+/// Deletes audit entries older than the retention period, through the database function <c>purge_audit_entries</c>: the role the API
+/// runs as cannot delete them itself (SEC-28).
+/// </summary>
 public sealed class AuditRetention(AuthDbContext db, IOptions<AuditOptions> options)
 {
     /// <summary>Deletes every entry older than the retention period, and nothing newer. Returns how many it removed.</summary>
@@ -26,17 +41,10 @@ public sealed class AuditRetention(AuthDbContext db, IOptions<AuditOptions> opti
     {
         var cutoff = now.AddDays(-options.Value.RetentionDays);
 
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-
-        // Lets the append-only trigger allow a DELETE. "true" makes it last only until this transaction ends.
-        await db.Database.ExecuteSqlRawAsync("SELECT set_config('auth.audit_purge', 'on', true)", cancellationToken);
-
-        var removed = await db.AuditEntries
-            .Where(entry => entry.OccurredAt < cutoff)
-            .ExecuteDeleteAsync(cancellationToken);
-
-        await transaction.CommitAsync(cancellationToken);
-        return removed;
+        var removed = await db.Database
+            .SqlQuery<int>($"SELECT public.purge_audit_entries({cutoff}) AS \"Value\"")
+            .ToListAsync(cancellationToken);
+        return removed[0];
     }
 }
 

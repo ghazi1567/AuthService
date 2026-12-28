@@ -210,7 +210,7 @@ Bound to `Auth:Audit` (`AuditOptions`).
 
 | Setting (colon / environment) | Default | Required | What it controls and what changes if it differs | Danger |
 |---|---|---|---|---|
-| `Auth:Audit:RetentionDays` / `Auth__Audit__RetentionDays` | `365` | No | Entries older than this are deleted by the retention job | Lowering it deletes history at the next run; no undo. The only deletion the database allows |
+| `Auth:Audit:RetentionDays` / `Auth__Audit__RetentionDays` | `365` | No | Entries older than this are deleted by the retention job. Below 30 stops startup: `Auth:Audit:RetentionDays is 29, which must be at least 30.` | Lowering it deletes history at the next run; no undo. The only deletion the database allows |
 | `Auth:Audit:RetentionEnabled` | `true` | No | `false`: the worker logs `The audit retention worker is disabled; old entries will not be deleted automatically.` and exits | Disables all automatic deletion; the table grows. The tests set it `false` |
 | `Auth:Audit:RetentionCheckSeconds` | `86400` | No | How often the job runs (minimum 1); it also runs once at startup | |
 
