@@ -197,6 +197,8 @@ Rules:
 - **Setting the status a member already has changes nothing** and returns `200` with the member.
 - **Only this tenant's membership changes.** The same person's memberships elsewhere are untouched.
 - **Only the status changes.** Roles, access rows and history stay, so enabling restores an accepted member as they were.
+- **No display name until they accept** (SEC-35). The name belongs to the person's account, so the member list and the `PATCH` answer
+  give `displayName: null` for a membership that is `Invited`, or `Disabled` without ever accepting. The email is the one the admin typed.
 - **Enabling someone who never accepted returns them to `Invited`** (AUTH-295), with `200` and `status: "Invited"`. "Never accepted" means
   the membership's invitation is still unused (`invitations.used_at` is null). A membership with no invitation (an Owner created with the
   organisation) has nothing to accept. Disabling an *Active* member marks any unused invitation used, so someone who was Active counts as
