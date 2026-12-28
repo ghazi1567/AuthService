@@ -57,7 +57,8 @@ Rules that matter:
 - Containers listen on port 8080 (the .NET default for containers, per the `Dockerfile` comments). Only the proxy publishes ports.
 - **Startup checks.** The API stops at startup, with an exception that names the setting, for: a missing connection string, a missing or
   malformed key-encryption key (outside Development and Testing), a missing or unsupported email provider, an incomplete Brevo setup, a bad
-  `Auth:Proxy`, `Observability:AllowedNetworks` or `Auth:RateLimit` value, or a rate limit or window below 1. The web console stops for a missing or malformed
+  `Auth:Proxy`, `Observability:AllowedNetworks` or `Auth:RateLimit` value, a rate limit or window below 1, or
+  `Auth:LoginProtection:MaxFailedAttempts` or `LockoutMinutes` below 1. The web console stops for a missing or malformed
   `AuthService:Api:BaseUrl`, a bad `AuthService:Proxy`, or a bad `AuthService:Session` value. Most other numeric settings are **not validated**, so
   a nonsense value (zero, negative) is accepted silently.
 
@@ -111,8 +112,8 @@ Fixed, not settings: the algorithm (ES256 only), the clock skew accepted when va
 
 | Setting (colon / environment) | Default | Required | What it controls and what changes if it differs | Danger |
 |---|---|---|---|---|
-| `Auth:LoginProtection:MaxFailedAttempts` / `Auth__LoginProtection__MaxFailedAttempts` | `5` | No | Wrong passwords in a row after which the account is locked | A very high value removes the lockout; `1` locks on the first typo |
-| `Auth:LoginProtection:LockoutMinutes` | `15` | No | How long a locked account stays locked | `0` makes the lock last no time (lockout ineffective) |
+| `Auth:LoginProtection:MaxFailedAttempts` / `Auth__LoginProtection__MaxFailedAttempts` | `5` | No. Less than 1 stops startup | Wrong passwords in a row after which the account is locked | A very high value removes the lockout; `1` locks on the first typo |
+| `Auth:LoginProtection:LockoutMinutes` | `15` | No. Less than 1 stops startup | How long a locked account stays locked | A very short value barely slows guessing |
 | `Auth:PasswordReset:TokenMinutes` | `60` | No | How long a reset link works. The email states this value ("30 minutes", "1 hour", "2 days": the largest unit that divides it exactly) | Longer means a leaked link works longer |
 | `Auth:PasswordReset:RequestCooldownSeconds` | `60` | No | An account sent a reset link less than this long ago is not sent another | `0` allows email flooding of the address owner |
 | `Auth:EmailVerification:TokenHours` | `24` | No | How long a verification link works. The email states this value | |
@@ -346,7 +347,7 @@ Constants in code that look configurable but are not:
 ## Unknowns and assumptions to confirm
 
 - **Assumption (confirm):** `Auth__Proxy__ForwardLimit` and the other `Auth:Proxy` settings behave as the README describes when passed as environment variables; verified from code and tests, not run.
-- **Unknown:** whether the numeric settings without validation (lockout, cooldowns, lifetimes) should be validated at startup like the rate limits; today `0` or negative values are accepted.
+- **Unknown:** whether the numeric settings without validation (cooldowns, lifetimes) should be validated at startup like the rate limits; today `0` or negative values are accepted.
 - **Settled (AUTH-266):** the expiry text in emails follows `Auth:EmailVerification:TokenHours`, `Auth:PasswordReset:TokenMinutes` and `Auth:Invitations:TokenDays`; and the Brevo provider refuses to start with a missing, relative or plain-http `Email:PublicBaseUrl`. The File and InMemory providers still accept the localhost default, which is meant for development and tests.
 - **Assumption (confirm):** `AllowedHosts: "*"` is acceptable because the reverse proxy filters hosts; no host filtering exists in the apps.
 - **Assumption (confirm):** the web console runs as a single instance, because sessions are in memory (`MemorySessionStore`); no setting selects another store.
