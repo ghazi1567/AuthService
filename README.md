@@ -430,8 +430,9 @@ reads of the tenant's own log. API-key events are recorded when those stories la
   email that was tried.
 - **Append-only, enforced by the database.** Triggers refuse every `UPDATE`, every `TRUNCATE`, and every `DELETE` except the
   retention job's, which switches on a setting that lasts only for its own transaction. No endpoint edits or deletes entries.
-  The application's own database user can still change the triggers, so for stronger protection give it `INSERT` and `SELECT`
-  only on this table and run the retention job as a separate role.
+  A database user that owns the table can still change the triggers. With the restricted role that `deploy/db-roles.sql` makes,
+  the API cannot: it has no `UPDATE` or `DELETE` on this table, and retention goes through a database function that keeps the
+  last 30 days.
 - **Kept for a year.** A daily job deletes entries older than `Auth:Audit:RetentionDays` (365, at least 30).
 - **The IP is the caller's**: the connection's address, or, behind a proxy listed in `Auth:Proxy`, the client address it forwards; if the
   proxy is not listed, the proxy's own address.

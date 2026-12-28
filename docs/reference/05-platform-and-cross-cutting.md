@@ -160,7 +160,8 @@ Libraries: EF Core with Npgsql; PostgreSQL triggers (PL/pgSQL).
 `AuditRetentionWorker` (`src/AuthService.Api/Features/Audit/AuditRetention.cs`) runs `AuditRetention.PurgeAsync` once at startup and then every
 `Auth:Audit:RetentionCheckSeconds` (default 86 400). `PurgeAsync` computes `cutoff = now - RetentionDays` and calls `purge_audit_entries(cutoff)`.
 The function (`SECURITY DEFINER`, owned by the schema owner, fixed `search_path`) deletes entries older than the cutoff, but never
-anything newer than 30 days, whatever it is passed; a `NULL` removes nothing (AUTH-317).
+anything newer than 30 days (720 hours), whatever it is passed; a `NULL` removes nothing (AUTH-317). The caller's `TimeZone` does not
+move that floor: it is counted in hours and the function runs in UTC.
 
 - If `Auth:Audit:RetentionEnabled` is `false` the worker logs `The audit retention worker is disabled; old entries will not be deleted automatically.` and exits.
 - On an error it logs `The audit retention job failed; trying again later.` and retries after the interval, or after one hour if the interval is longer.

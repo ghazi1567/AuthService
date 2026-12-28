@@ -127,13 +127,53 @@ public sealed class DatabaseRoleTests(PostgresContainerFixture postgres) : AuthA
     }
 
     [Fact]
-    public async Task SEC28_OnlyTheRestrictedRoleMayRunThePurgeFunction()
+    public async Task SEC28_TheCallersTimeZoneDoesNotMoveThe30DayFloor()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await ApplyRolesAsync(ct);
+        await AddEntriesAsync(ct, ("test.20_days", 20), ("test.31_days", 31));
+
+        // Any role may set this. Its two offsets are 334 hours apart, and it changes over about 22 days ago, so "30 days before now"
+        // counted in this zone is only about 16 days back. The change-over days are taken from today, or the zone would miss most of the year.
+        var today = DateTime.UtcNow.Date;
+        var zone = $"AAA+167BBB-167,J{JulianDay(today.AddDays(-22))},J{JulianDay(today.AddDays(28))}";
+
+        await using var connection = new NpgsqlConnection(AppConnectionString());
+        await connection.OpenAsync(ct);
+        await using var command = new NpgsqlCommand($"SET TimeZone = '{zone}'", connection);
+        await command.ExecuteNonQueryAsync(ct);
+
+        command.CommandText = "SELECT (extract(epoch FROM now() - (now() - interval '30 days')) / 86400)::float8";
+        ((double)(await command.ExecuteScalarAsync(ct))!).ShouldBeLessThan(20, "the zone no longer shortens 30 days, so this test proves nothing");
+
+        command.CommandText = "SELECT public.purge_audit_entries(now())";
+        await command.ExecuteNonQueryAsync(ct);
+
+        await WithDbAsync(async db =>
+            (await db.AuditEntries.Where(entry => entry.Action.StartsWith("test.")).Select(entry => entry.Action).ToListAsync(ct))
+                .ShouldBe(["test.20_days"]));
+    }
+
+    // A "J" day in a time zone rule counts 1 to 365 and never counts 29 February, which is taken as 1 March.
+    private static int JulianDay(DateTime date)
+    {
+        var day = date is { Month: 2, Day: 29 } ? date.AddDays(1) : date;
+        return new DateTime(2001, day.Month, day.Day, 0, 0, 0, DateTimeKind.Utc).DayOfYear;
+    }
+
+    [Theory]
+    [InlineData(true)] // as after a restore with --no-privileges, which leaves the function open to everyone until the script runs
+    [InlineData(false)] // as the migration leaves it, before the script has run
+    public async Task SEC28_OnlyTheRestrictedRoleMayRunThePurgeFunction(bool openedThenScriptRun)
     {
         var ct = TestContext.Current.CancellationToken;
 
-        // As after a restore with --no-privileges, which leaves the function open to everyone until the script runs.
-        await PostgresContainerFixture.ExecuteAsync(Database.ConnectionString, "GRANT EXECUTE ON FUNCTION public.purge_audit_entries(timestamptz) TO PUBLIC", ct);
-        await ApplyRolesAsync(ct);
+        if (openedThenScriptRun)
+        {
+            await PostgresContainerFixture.ExecuteAsync(Database.ConnectionString, "GRANT EXECUTE ON FUNCTION public.purge_audit_entries(timestamptz) TO PUBLIC", ct);
+            await ApplyRolesAsync(ct);
+        }
+
         var other = $"other_{Guid.NewGuid():N}";
         await PostgresContainerFixture.ExecuteAsync(Database.ConnectionString, $"CREATE ROLE {other} LOGIN PASSWORD '{RolePassword}'", ct);
         var connection = new NpgsqlConnectionStringBuilder(Database.ConnectionString) { Username = other, Password = RolePassword, Pooling = false }.ConnectionString;

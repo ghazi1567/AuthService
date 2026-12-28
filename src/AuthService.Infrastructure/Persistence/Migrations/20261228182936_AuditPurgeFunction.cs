@@ -15,9 +15,10 @@ namespace AuthService.Infrastructure.Persistence.Migrations
         protected override void Up(MigrationBuilder migrationBuilder)
         {
             // The search path is fixed, with temporary objects last, so a caller cannot put its own table or operator in the way.
+            // Any role may set its TimeZone, and ""30 days"" is counted in it: the floor is in hours, and the zone is fixed too.
             migrationBuilder.Sql(@"
 CREATE FUNCTION public.purge_audit_entries(older_than timestamptz) RETURNS integer
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET timezone = 'UTC' AS $$
 DECLARE
     removed integer;
 BEGIN
@@ -26,7 +27,7 @@ BEGIN
     END IF;
 
     PERFORM set_config('auth.audit_purge', 'on', true);
-    DELETE FROM public.audit_entries WHERE occurred_at < LEAST(older_than, now() - interval '30 days');
+    DELETE FROM public.audit_entries WHERE occurred_at < LEAST(older_than, now() - interval '720 hours');
     GET DIAGNOSTICS removed = ROW_COUNT;
     PERFORM set_config('auth.audit_purge', 'off', true);
     RETURN removed;
