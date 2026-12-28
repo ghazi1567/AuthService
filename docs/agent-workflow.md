@@ -25,15 +25,12 @@ PM or owner adds agent-ready -> Developer: In Progress -> pull request, In Revie
 
 The PM adds `agent-ready` when the ticket leaves nothing to ask: it has a problem, scope and testable acceptance criteria, no open question or choice between designs, and no `needs-owner`.
 
-**Needs the owner's approval of the plan first.** The PM does not label a ticket that changes any of these:
+**The written scope is the approved plan.** This includes changes to sign-in, tokens, tenancy, permissions, rate limits, the schema and a public package's API. The approval covers what the scope says and nothing more.
+If the work has to go beyond it, the Developer stops and asks with `needs-owner`. Merging these changes stays [reserved for the owner](#who-merges).
 
-- How sign-in, tokens, tenancy, permissions or rate limits work
-- The schema, a public package's API or claim names, a dependency, or a decision record
-- `CLAUDE.md`, `.claude/`, this file, `.github/`, `deploy/` or a Dockerfile
+**Still needs the owner first.** The PM does not label a ticket that changes `CLAUDE.md`, `.claude/`, this file, `.github/`, `deploy/` or a Dockerfile, or a decision record.
 
-If it is not clear whether a ticket is on this list, it is. For such a ticket, and for any open question, the PM adds `needs-owner` with a comment that states the question, or the plan to approve and the threats it touches.
-
-When the owner answers, the owner adds `agent-ready` and removes `needs-owner`.
+For such a ticket, and for any open question, the PM adds `needs-owner` with a comment that states the question, or the plan to approve and the threats it touches. When the owner answers, the owner adds `agent-ready` and removes `needs-owner`.
 
 ## Who merges
 
