@@ -17,7 +17,8 @@ Work in a loop. Take one rework (section 1) or, if there is none, one ticket (se
 - End with a short list: finished, stuck and why, and `agent-ready` tickets still waiting for a blocking ticket to be merged.
 
 ## 1. Rework comes first
-Find open pull requests from `claude/AUTH-*` branches labelled `needs-rework`, without `needs-owner`. Take the oldest.
+Find open pull requests from `claude/AUTH-*` or `dependabot/*` branches labelled `needs-rework`, without `needs-owner`. Take the oldest.
+For a Dependabot one, follow "Dependabot pull requests" in `docs/agent-workflow.md`: there is no ticket, so skip the ticket steps.
 
 1. Replace `needs-rework` with `rework-in-progress`. Move the ticket to In Progress.
 2. Read the latest `[Architect]` review. Fix each required point, with a test where behaviour changes. For a failing check, read the job's log and fix the cause. If you disagree, reply with the evidence and leave the code.
