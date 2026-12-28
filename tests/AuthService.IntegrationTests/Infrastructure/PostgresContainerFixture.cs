@@ -99,6 +99,19 @@ public sealed class PostgresContainerFixture : IAsyncLifetime
         return new TestDatabase(this, name, ConnectionStringFor(name));
     }
 
+    /// <summary>Runs a psql script inside the container, as the database's owner, the way the compose stack's jobs do.</summary>
+    public async Task<(long? ExitCode, string Error)> RunPsqlScriptAsync(string database, byte[] script, IReadOnlyDictionary<string, string> environment, CancellationToken cancellationToken)
+    {
+        var path = $"/tmp/{Guid.NewGuid():N}.sql";
+        await Container.CopyAsync(script, path, ct: cancellationToken);
+
+        var user = new NpgsqlConnectionStringBuilder(AdminConnectionString).Username!;
+        var result = await Container.ExecAsync(
+            ["env", .. environment.Select(pair => $"{pair.Key}={pair.Value}"), "psql", "-v", "ON_ERROR_STOP=1", "-U", user, "-d", database, "-f", path],
+            cancellationToken);
+        return (result.ExitCode, result.Stderr);
+    }
+
     internal Task DropDatabaseAsync(string name) =>
         ExecuteAsync(AdminConnectionString, $"DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)", CancellationToken.None);
 

@@ -13,6 +13,8 @@ First remove any `needs-owner` that was only about CI, as `docs/agent-workflow.m
 The one that triggered this run. On a scheduled run: every open, non-draft pull request from a `claude/AUTH-*` branch in this repository, into `main`. Skip one that has `needs-owner` or
 `rework-in-progress`, or whose current commit you already reviewed (your reviews name the commit). Do review again one that you approved with `Merge: Architect` and that is still open.
 
+Also review every open Dependabot pull request, as "Dependabot pull requests" in `docs/agent-workflow.md` says. There is no ticket: skip the ticket steps below, don't build or run the branch, and don't add `needs-owner` just because it changes `.github/` or `deploy/`.
+
 ## Review
 1. Read the ticket first and write down what each acceptance criterion requires. Then read the whole diff and the code around it. Don't rely on the description.
 2. **Acceptance criteria:** find the evidence for each one yourself. A test counts only if it would fail without the change.

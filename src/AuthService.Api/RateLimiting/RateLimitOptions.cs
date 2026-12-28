@@ -9,6 +9,9 @@ public sealed class RateLimitOptions
 
     public const string Memory = "Memory";
 
+    /// <summary>The longest interval between cleanups: one day (SEC-27). Far larger values overflow the timer.</summary>
+    public const int MaxCleanupSeconds = 86_400;
+
     /// <summary>
     /// <c>Postgres</c> (the default): counters shared by every instance, in the service's own database. <c>Memory</c>: counters in
     /// each process, for development, tests and a single instance.
@@ -31,6 +34,11 @@ public sealed class RateLimitOptions
         if (CleanupSeconds < 1)
         {
             yield return "Auth:RateLimit:CleanupSeconds must be at least 1.";
+        }
+
+        if (CleanupSeconds > MaxCleanupSeconds)
+        {
+            yield return $"Auth:RateLimit:CleanupSeconds is {CleanupSeconds}, which must be at most {MaxCleanupSeconds}.";
         }
     }
 }

@@ -596,7 +596,7 @@ Pages and the permission each needs (`Security/ConsoleSession.cs` `PermissionKey
 
 | Page | Route | Needed to see | Needed to change |
 |---|---|---|---|
-| Members | `/console/{id}/members` | `members.read` (ReadOnly) | `members.manage` (Full) to enable or disable; `members.invite` (Full) to invite; `roles.assign` (Full) to open a member's roles |
+| Members | `/console/{id}/members` | `members.read` (ReadOnly) | `members.manage` (Full) to disable (Active and Invited rows) or enable (Disabled rows); `members.invite` (Full) to invite; `roles.assign` (Full) to open a member's roles |
 | Invitations | `/console/{id}/invitations` | `members.read` | `members.invite` (Full) to invite, resend or withdraw; inviting also needs `roles.read` |
 | Roles | `/console/{id}/roles` | `roles.read` | `roles.manage` (Full) |
 | Role editor | `/console/{id}/roles/new`, `/roles/{roleId}` | `roles.read` and `roles.manage` (Full) | same |

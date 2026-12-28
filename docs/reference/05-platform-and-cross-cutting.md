@@ -225,9 +225,10 @@ LIMIT 50;
 
 - **Why short codes.** The detail rule makes it impossible to record a password, token or address; the trade-off is that it cannot hold a
   human sentence. The README states the same rule.
-- **Why the database enforces append-only.** Application code could be changed to edit entries; the triggers are a second lock. The README
-  notes that the application's own database user can still drop the triggers; for stronger protection give it only `INSERT` and `SELECT`
-  on the table and run retention as a separate role. This is not done in the shipped compose file (the API uses the one database user).
+- **Why the database enforces append-only.** Application code could be changed to edit entries; the triggers are a second lock. The compose
+  stack connects the API as `auth_app` (AUTH-299, `deploy/db-roles.sql`), which does not own the table: it cannot drop or disable the
+  triggers, alter or truncate the table, or update an entry. It keeps `DELETE` because the retention job runs in the API, so **it can
+  still delete entries**; closing that needs retention to run under its own role or through a database function. A deployment not using the compose file must run the script itself.
 - **Open question: `ApiKey` actor type is unused.** `AuditActorType.ApiKey` exists and the README says the audit log has an "API key" actor,
   but `AuditActor` has no factory for it and no code records it. API-key admin events are recorded with the creating user as actor.
   **Unknown:** whether API-key calls (`POST /api/auth/apikeys/validate`) are meant to be audited later.
@@ -431,7 +432,7 @@ Rules:
 | Marking an endpoint | `RequireSharedRateLimit(policy)` (`SharedRateLimit.cs`) | Adds `SharedRateLimitMetadata(policy)` to the endpoint |
 | Middleware | `SharedRateLimitMiddleware` | Runs after `UseAuthentication` and before `UseAuthorization` (`Program.cs`) so a limit can be per person |
 | Rules | `RateLimitPolicies.Resolve` | Builds `RateLimitRule(Key, Limit, Window)` |
-| Startup check | `RateLimitPolicies.Problems` | Names every per-policy limit or window below 1; `Program.cs` stops the start |
+| Startup check | `RateLimitPolicies.Problems` | Names every per-policy limit or window below 1, and every window above 1440 minutes; `Program.cs` stops the start |
 | Store (default) | `PostgresRateLimitStore` (`RateLimitStore.cs`) | One atomic `INSERT ... ON CONFLICT DO UPDATE ... RETURNING` per use; time is the database's `clock_timestamp()` |
 | Store (alternative) | `InMemoryRateLimitStore` | `ConcurrentDictionary` with the process's steady clock |
 | Cleanup | `RateLimitCleanupWorker` | Deletes counters whose windows ended more than 1 minute ago |
@@ -462,8 +463,8 @@ stops, expired rows remain but are harmless: a window that is over is replaced o
 | Setting (both forms) | Default | Defined in | What changes if it differs |
 |---|---|---|---|
 | `Auth:RateLimit:Store` / `Auth__RateLimit__Store` | `Postgres` | `RateLimitOptions` | `Memory` makes limits per process. Anything else (including an empty value) stops startup with `Auth:RateLimit:Store is '<x>', which must be 'Postgres' or 'Memory'.` |
-| `Auth:RateLimit:CleanupSeconds` / `Auth__RateLimit__CleanupSeconds` | `60` | `RateLimitOptions` | Less than 1 stops startup: `Auth:RateLimit:CleanupSeconds must be at least 1.` |
-| The per-policy limits and windows | see the table above | the feature options classes | A limit or window below 1 stops startup and names the setting, for example `Auth:LoginProtection:IpLimit is 0, which must be at least 1.` A longer window means a longer lock-out |
+| `Auth:RateLimit:CleanupSeconds` / `Auth__RateLimit__CleanupSeconds` | `60` | `RateLimitOptions` | Accepted: 1 to 86400 (one day). Outside that, startup stops and names the setting, for example `Auth:RateLimit:CleanupSeconds must be at least 1.` |
+| The per-policy limits and windows | see the table above | the feature options classes | A limit or window below 1 stops startup and names the setting, for example `Auth:LoginProtection:IpLimit is 0, which must be at least 1.` A window is at most 1440 minutes (one day); above that startup also stops. A longer window means a longer lock-out |
 | `Auth:Proxy:*` | none | `ProxyOptions` | Needed for the limits to see the client rather than the proxy |
 
 ### Failure modes and production debugging
@@ -486,7 +487,7 @@ Likely causes:
 | Limited endpoints return `503` but the rest works | Connection pool exhausted or a database permission/lock problem on `rate_limit_counters` | The error log above includes the exception |
 | Limit seems higher than configured | `Store=Memory` with several instances, or `IpLimit` set high | Check `Auth__RateLimit__Store` in the container's environment |
 | Service will not start after setting the store | Typo or blank value | Startup exception mentions `Auth:RateLimit` |
-| Service will not start after changing a limit or window | The value is below 1 | Startup exception names the setting, with `which must be at least 1.` |
+| Service will not start after changing a limit or window | The value is below 1, or a window is above 1440 minutes | Startup exception names the setting, with `which must be at least 1.` or `which must be at most 1440.` |
 | Several IPv6 visitors get `429` together | They are in one /64 (one home or office network), which shares a counter | Compare the first four groups of `source_ip` in `audit_entries` |
 | A single visitor is blocked after a few attempts | Defaults are small by design: 20 logins per minute, 10 reset or resend requests per 10 minutes | Wait for `Retry-After`, or `DELETE FROM rate_limit_counters` (deliberate operator action; the table is only counters) |
 
@@ -1016,7 +1017,7 @@ own retention), and expired `invitations` are not removed (decision 0012 keeps t
 | `--connection` argument of the migrate image | none | `Dockerfile` target `migrate` | The connection string the migration bundle uses |
 
 The full settings list is in [07 Configuration reference](07-configuration-reference.md). How settings reach the container: `deploy/docker-compose.yml`
-passes each as an environment variable from `deploy/.env` (for example `ConnectionStrings__AuthDb` is built from `POSTGRES_PASSWORD`).
+passes each as an environment variable from `deploy/.env` (for example the API's `ConnectionStrings__AuthDb` is built from `APP_DB_PASSWORD`, with the user `auth_app`).
 
 ### Failure modes and production debugging
 
@@ -1066,7 +1067,7 @@ passes each as an environment variable from `deploy/.env` (for example `Connecti
 3. **Fail-closed rate limiting tied to the database.** A missed migration or a database fault turns login, reset, resend, service token and token exchange into `503`. Review the deployment order (migrate before API) and the readiness probe.
 4. **Email delivery silent failure.** `Failed` rows are final, and bounces are invisible. Review alerts on the failed and oldest-pending gauges.
 5. **Unbounded table growth.** No cleanup for tokens and finished outbox rows; audit retention can be switched off. Review a retention policy before the tables reach production volume.
-6. **Audit append-only protection relies on triggers the application user can drop.** Review database roles (separate retention role, `INSERT`/`SELECT` only) if the log is a compliance record.
+6. **Audit append-only protection relies on triggers and database roles.** The compose stack runs the API without the right to change them (AUTH-299); check that other deployments do the same, and see the retention note under Audit log.
 
 ## Unknowns and assumptions to confirm
 

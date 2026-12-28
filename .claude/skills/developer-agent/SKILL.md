@@ -17,7 +17,8 @@ Work in a loop. Take one rework (section 1) or, if there is none, one ticket (se
 - End with a short list: finished, stuck and why, and `agent-ready` tickets still waiting for a blocking ticket to be merged.
 
 ## 1. Rework comes first
-Find open pull requests from `claude/AUTH-*` branches labelled `needs-rework`, without `needs-owner`. Take the oldest.
+Find open pull requests from `claude/AUTH-*` or `dependabot/*` branches labelled `needs-rework`, without `needs-owner`. Take the oldest.
+For a Dependabot one, follow "Dependabot pull requests" in `docs/agent-workflow.md`: there is no ticket, so skip the ticket steps.
 
 1. Replace `needs-rework` with `rework-in-progress`. Move the ticket to In Progress.
 2. Read the latest `[Architect]` review. Fix each required point, with a test where behaviour changes. For a failing check, read the job's log and fix the cause. If you disagree, reply with the evidence and leave the code.
@@ -35,8 +36,8 @@ priority, then the lowest key. If there is none, the run is finished.
 
 1. Move it to In Progress and comment that you started, with the branch name.
 2. Read the ticket, its comments, the matching reference part, decisions, code and tests. Check that the problem still exists on `main`.
-3. `agent-ready` settles the design in the ticket (see "Who starts a ticket" in `docs/agent-workflow.md`). If the work needs something the ticket doesn't cover (a breaking API change, a new dependency, a destructive
-   migration, a different design), write the options and your recommendation on the ticket, add `needs-owner`, move it back to To Do and take the next one.
+3. `agent-ready` settles the design in the ticket (see "Who starts a ticket" in `docs/agent-workflow.md`). If the work needs something the ticket's written scope doesn't cover (a further change to sign-in, tokens, tenancy, permissions, rate limits or schema, a breaking API change, a new
+   dependency, a destructive migration, a different design), write the options and your recommendation on the ticket, add `needs-owner`, move it back to To Do and take the next one.
 4. Branch `claude/AUTH-<nn>-short-name` from the latest `main`. For a bug, write the failing test first. Stay inside the ticket's scope.
 5. Run the checks, then open a pull request into `main`: title `AUTH-<nn> Summary`, the repository's template, and a table of each acceptance criterion with its evidence
    (test name or file). If something is unfinished, open it as a draft, say what is missing, and add `needs-owner`.

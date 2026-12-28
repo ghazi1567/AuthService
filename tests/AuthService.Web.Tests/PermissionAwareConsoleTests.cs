@@ -74,6 +74,23 @@ public sealed class PermissionAwareConsoleTests
         members.ShouldContain("permission to invite people.");
     }
 
+    [Fact]
+    public async Task FIX09_AnInvitedRowShowsDisableTurnedOffWithoutPermissionToManageMembers()
+    {
+        var api = Api(["members.read:ReadOnly"]);
+        api.MembersJson = $$"""[{"membershipId":"{{Sam}}","email":"sam@acme.com","displayName":null,"status":"Invited","roles":[],"applications":[],"createdAt":"2026-11-01T10:00:00Z"}]""";
+        await using var factory = new WebAppFactory(api);
+        using var client = await SignedInAsync(factory);
+
+        var members = await client.GetStringAsync($"/console/{Acme}/members", Token);
+        var forced = await client.GetStringAsync($"/console/{Acme}/members?disable={Sam}", Token);
+
+        Regex.IsMatch(members, "<button[^>]*disabled[^>]*>Disable</button>").ShouldBeTrue();
+        members.ShouldContain("permission to manage members.");
+        members.ShouldNotContain("?disable=");
+        forced.ShouldNotContain("role=\"dialog\"");
+    }
+
     [Theory]
     [InlineData("members?disable=b2222222-2222-4222-8222-222222222222")]
     [InlineData("roles?delete=10000000-0000-4000-8000-000000000002")]

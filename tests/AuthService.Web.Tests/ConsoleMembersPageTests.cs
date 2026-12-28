@@ -209,6 +209,46 @@ public sealed class ConsoleMembersPageTests
     }
 
     [Fact]
+    public async Task FIX09_AnInvitedMemberCanBeDisabledAndTheQuestionSaysWhatThatDoes()
+    {
+        var api = Api();
+        await using var factory = new WebAppFactory(api);
+        using var client = await SignedInAsync(factory);
+        var list = await client.GetStringAsync(MembersPath, Token);
+        list.ShouldContain($"?disable={Sam}");
+
+        var dialog = await client.GetStringAsync($"{MembersPath}?disable={Sam}", Token);
+        dialog.ShouldContain("Disable sam@acme.com?");
+        dialog.ShouldContain("accept their invitation until you enable them again");
+        dialog.ShouldContain("does not withdraw the invitation");
+        dialog.ShouldNotContain("Their roles and product access are kept");
+        api.StatusCalls.ShouldBeEmpty("asking changes nothing");
+
+        var posted = await WebForms.PostPlainFormAsync(client, dialog, $"/members/{Sam}/status");
+
+        Where(posted).ShouldBe($"{MembersPath}?notice=disabled&m={Sam}");
+        var call = api.StatusCalls.ShouldHaveSingleItem();
+        call.Path.ShouldBe($"/api/auth/tenants/me/members/{Sam}");
+        call.Body.ShouldBe("""{"status":"Disabled"}""");
+        var notice = await client.GetStringAsync(Where(posted), Token);
+        notice.ShouldContain("sam@acme.com is disabled");
+        notice.ShouldContain("no access to this organisation until you enable them again.");
+    }
+
+    [Fact]
+    public async Task FIX09_ADisabledMemberIsNotOfferedDisableEvenByAForcedAddress()
+    {
+        var api = Api();
+        await using var factory = new WebAppFactory(api);
+        using var client = await SignedInAsync(factory);
+
+        var html = await client.GetStringAsync($"{MembersPath}?disable={Lena}", Token);
+
+        html.ShouldNotContain($"?disable={Lena}&", customMessage: "the Lena row has no Disable link");
+        html.ShouldNotContain("""role="dialog" """.TrimEnd());
+    }
+
+    [Fact]
     public async Task ConfirmingDisableChangesTheMemberAsTheAdminAndOffersAnUndo()
     {
         var api = Api();
@@ -227,7 +267,7 @@ public sealed class ConsoleMembersPageTests
 
         var html = await client.GetStringAsync(Where(posted), Token);
         html.ShouldContain("Priya Shah is disabled");
-        html.ShouldContain("sign in until you enable them again.");
+        html.ShouldContain("no access to this organisation until you enable them again.");
         html.ShouldContain(">Undo</button>");
     }
 
@@ -269,7 +309,7 @@ public sealed class ConsoleMembersPageTests
     [Theory]
     [InlineData(HttpStatusCode.Conflict, "last_owner", "last_owner", "Acme Ltd needs at least one Owner. Make someone else an Owner first.")]
     [InlineData(HttpStatusCode.Forbidden, "owner_role_restricted", "owner_role_restricted", "Only an Owner can disable an Owner.")]
-    [InlineData(HttpStatusCode.Conflict, "membership_invited", "membership_invited", "They become active when they accept their invitation")]
+    [InlineData(HttpStatusCode.Conflict, "membership_invited", "membership_invited", "They become active when they accept their invitation, so they can&#39;t be enabled. You can disable them")]
     [InlineData(HttpStatusCode.NotFound, "not_found", "not_found", "Someone may have removed them.")]
     [InlineData(HttpStatusCode.Forbidden, "something_else", "forbidden", "permission to manage members.")]
     public async Task EachRefusalFromTheApiIsExplainedInPlainWords(HttpStatusCode status, string code, string expectedCode, string expectedText)
