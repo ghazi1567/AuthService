@@ -738,7 +738,7 @@ Rules:
 | Verb and route | Auth required | Handler | Service/method | What it does |
 |---|---|---|---|---|
 | `POST /api/auth/password/forgot` | None; shared rate limit policy `password-forgot` | `PasswordResetEndpoints.ForgotAsync` (`src/AuthService.Api/Features/PasswordReset/PasswordResetEndpoints.cs`) | `PasswordResetService.RequestAsync` | Body `{ "email" }`. Always 202 with "If that email belongs to an account, a password reset link has been sent." |
-| `POST /api/auth/password/reset` | None; same policy and counter | `PasswordResetEndpoints.ResetAsync` | `PasswordResetService.ResetAsync` | Body `{ "token", "newPassword" }`. 200 `{ "reset": true }`. |
+| `POST /api/auth/password/reset` | None; shared rate limit policy `password-reset`, with its own counter | `PasswordResetEndpoints.ResetAsync` | `PasswordResetService.ResetAsync` | Body `{ "token", "newPassword" }`. 200 `{ "reset": true }`. |
 
 Request flow (`RequestAsync`): find the user by normalised email (none: return); return if a `password_reset_tokens` row for the user has `created_at` newer than the cooldown; create a token with `SecretToken.NewValue()`; add a `PasswordResetToken` (hash only, `expires_at = now + TokenMinutes`) and enqueue `EmailTemplate.PasswordReset` with the raw token in the outbox; one `SaveChangesAsync`. It applies to every account, including unverified ones and people with no password yet.
 

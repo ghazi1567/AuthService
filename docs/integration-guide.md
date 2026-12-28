@@ -403,6 +403,8 @@ POST https://<auth-host>/api/auth/apikeys/validate                          Auth
 - Use the returned `tenantId` and nothing else for the tenant.
 - `401 invalid_api_key` covers unknown, malformed, wrong secret, revoked, expired, suspended tenant and a key made for another app:
   treat it as no credential. `403 subscription_not_active` and `403 outside_key_scope` are real answers.
+- `429 rate_limited` says nothing about the key: answer "try again later", never "invalid key". Limit each caller's failed attempts in your
+  app before forwarding them, so one caller cannot use up your product's limit.
 - The response is `no-store` and each call reads the database. If you cache results, a revoked key keeps working for that long, so keep
   the cache short.
 

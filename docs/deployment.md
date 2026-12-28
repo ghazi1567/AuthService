@@ -467,8 +467,9 @@ metric (see "Health checks and metrics"): that means Brevo itself refused or cou
 
 ## Rate limits with several instances
 
-The limits on login, password reset, verification resend, service tokens and token exchange are counted in the service's own database
-(table `rate_limit_counters`), so every instance shares them and a restart does not clear them (decision 0008).
+All rate limits (sign-in, refresh, logout, email links, invitations, new organisations, service tokens, token exchange and API key
+validation) are counted in the service's own database (table `rate_limit_counters`), so every instance shares them and a restart does
+not clear them (decision 0008).
 
 - **`Auth__RateLimit__Store`**: `Postgres` (the default) or `Memory`. `Memory` counts inside each process: right for development, tests and
   one instance, but with several instances a limit becomes the setting times the number of instances. Anything else stops the service
