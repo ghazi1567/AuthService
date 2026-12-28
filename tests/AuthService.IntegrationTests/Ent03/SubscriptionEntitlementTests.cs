@@ -318,8 +318,12 @@ public sealed class SubscriptionEntitlementTests(PostgresContainerFixture postgr
         }, adminToken, ct)).StatusCode.ShouldBe(HttpStatusCode.Created);
         (await PostAsync($"/api/auth/admin/applications/{product.Id}/plans", new { key = "growth", name = "Growth", values = GrowthValues(contacts: 50_000) }, adminToken, ct))
             .StatusCode.ShouldBe(HttpStatusCode.Created);
-        (await PostAsync($"/api/auth/admin/applications/{product.Id}/plans", new { key = "scale", name = "Scale",
-            values = new Dictionary<string, long?> { ["contacts.reachable"] = 250_000, ["seats"] = 15 } }, adminToken, ct)).StatusCode.ShouldBe(HttpStatusCode.Created);
+        (await PostAsync($"/api/auth/admin/applications/{product.Id}/plans", new
+        {
+            key = "scale",
+            name = "Scale",
+            values = new Dictionary<string, long?> { ["contacts.reachable"] = 250_000, ["seats"] = 15 }
+        }, adminToken, ct)).StatusCode.ShouldBe(HttpStatusCode.Created);
 
         var setup = new Setup(adminToken, admin.UserId, product, Guid.Empty);
         var tenantId = await SubscribeAnotherTenantAsync(setup, "Acme Ltd", "owner@acme.com", ct);

@@ -163,7 +163,11 @@ public sealed class FakeAuthService : IAuthServiceClient
             {
                 return Ok(Page(_limits.OrderBy(limit => limit.Key, StringComparer.Ordinal).Select(limit => new Dictionary<string, object?>
                 {
-                    ["key"] = limit.Key, ["label"] = limit.Label, ["description"] = limit.Description, ["unit"] = limit.Unit, ["defaultValue"] = limit.Default.Value,
+                    ["key"] = limit.Key,
+                    ["label"] = limit.Label,
+                    ["description"] = limit.Description,
+                    ["unit"] = limit.Unit,
+                    ["defaultValue"] = limit.Default.Value,
                 })));
             }
 
@@ -171,7 +175,10 @@ public sealed class FakeAuthService : IAuthServiceClient
             {
                 return Ok(Page(_plans.OrderBy(plan => plan.Key, StringComparer.Ordinal).Select(plan => new Dictionary<string, object?>
                 {
-                    ["key"] = plan.Key, ["name"] = plan.Name, ["description"] = plan.Description, ["isActive"] = plan.IsActive,
+                    ["key"] = plan.Key,
+                    ["name"] = plan.Name,
+                    ["description"] = plan.Description,
+                    ["isActive"] = plan.IsActive,
                     ["values"] = plan.Values.ToDictionary(pair => pair.Key, pair => pair.Value.Value),
                 })));
             }

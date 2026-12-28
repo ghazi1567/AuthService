@@ -373,6 +373,9 @@ else
             case ("enabled", _):
                 Banner(builder, AlertKind.Success, $"{name} is enabled", "They can sign in again.");
                 break;
+            case ("invited", _):
+                Banner(builder, AlertKind.Warning, $"{name} is invited again", "They haven't accepted their invitation yet, so they have no access until they do. If the link has expired, send it again from Invitations.");
+                break;
             case (_, "owner_role_restricted"):
                 Banner(builder, AlertKind.Error, "Only an Owner can do that", "Only an Owner can disable an Owner.");
                 break;

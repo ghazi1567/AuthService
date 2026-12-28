@@ -63,7 +63,10 @@ public static class MemberStatusValidator
     }
 }
 
-/// <summary>TEN-07: the members of the caller's tenant, and enabling or disabling their membership.</summary>
+/// <summary>
+/// TEN-07: the members of the caller's tenant, and enabling or disabling their membership. A membership whose invitation was never
+/// used has never been accepted, so enabling it returns it to Invited rather than Active (SEC-08).
+/// </summary>
 public sealed class MembersService(AuthDbContext db, AuditLog audit, TimeProvider timeProvider)
 {
     /// <summary>One page of the members, by email (PLT-08).</summary>
@@ -114,6 +117,9 @@ public sealed class MembersService(AuthDbContext db, AuditLog audit, TimeProvide
             return new SetMemberStatusResult.OwnerRoleRestricted();
         }
 
+        var now = timeProvider.GetUtcNow();
+        var newStatus = status;
+
         if (status == MembershipStatus.Disabled)
         {
             if (targetIsOwner && membership.Status == MembershipStatus.Active)
@@ -131,13 +137,34 @@ public sealed class MembersService(AuthDbContext db, AuditLog audit, TimeProvide
                     return new SetMemberStatusResult.WouldLeaveNoOwner();
                 }
             }
+
+            // Someone who is Active counts as accepted, even if their invitation was never used (enabled before SEC-08). Closing it
+            // now records that, so enabling them again makes them Active, and the old link stops working.
+            if (membership.Status == MembershipStatus.Active)
+            {
+                await db.Invitations
+                    .Where(invitation => invitation.TenantId == tenantId && invitation.MembershipId == membershipId && invitation.UsedAt == null)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(invitation => invitation.UsedAt, now), cancellationToken);
+            }
         }
         else
         {
+            // Accepting uses an invitation (so does disabling an Active member, above). An unused one means this person never joined.
+            var unaccepted = await db.Invitations.AsNoTracking()
+                .Where(invitation => invitation.TenantId == tenantId && invitation.MembershipId == membershipId && invitation.UsedAt == null)
+                .Select(invitation => new { invitation.ExpiresAt })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (unaccepted is not null)
+            {
+                newStatus = MembershipStatus.Invited;
+            }
+
             // Re-enabling puts the member's seats back in use, so every product they have access to is checked against its limit,
             // under the same row lock grants take. Locked in a fixed order so two re-enablements cannot wait on each other.
+            // An expired invitation holds no seat (see SeatHolders): sending it again is what checks for one.
+            var takesSeats = unaccepted is null || unaccepted.ExpiresAt > now;
             var applicationIds = await db.ApplicationAccess
-                .Where(access => access.MembershipId == membershipId)
+                .Where(access => takesSeats && access.TenantId == tenantId && access.MembershipId == membershipId)
                 .Select(access => access.ApplicationId)
                 .OrderBy(id => id)
                 .ToListAsync(cancellationToken);
@@ -155,7 +182,7 @@ public sealed class MembersService(AuthDbContext db, AuditLog audit, TimeProvide
                 }
 
                 // The member is Disabled, so they are not in this count yet.
-                var seatsUsed = await db.SeatsUsedAsync(tenantId, applicationId, timeProvider.GetUtcNow(), cancellationToken);
+                var seatsUsed = await db.SeatsUsedAsync(tenantId, applicationId, now, cancellationToken);
                 if (seatsUsed >= maxSeats)
                 {
                     full.Add(await db.Applications.AsNoTracking().Where(application => application.Id == applicationId)
@@ -170,7 +197,7 @@ public sealed class MembersService(AuthDbContext db, AuditLog audit, TimeProvide
         }
 
         // Only the status changes. Roles, access and history stay, so enabling again restores the member as they were.
-        membership.Status = status;
+        membership.Status = newStatus;
         audit.Record(
             status == MembershipStatus.Disabled ? AuditActions.MemberDisabled : AuditActions.MemberEnabled,
             AuditActor.User(callerUserId), tenantId, membershipId.ToString());

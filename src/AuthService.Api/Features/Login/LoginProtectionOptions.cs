@@ -15,4 +15,21 @@ public sealed class LoginProtectionOptions
     public int IpLimit { get; set; } = 20;
 
     public int IpWindowMinutes { get; set; } = 1;
+
+    /// <summary>
+    /// Reasons the lockout settings are unusable, so a bad value stops the deployment. The per-IP limit and window are checked with the
+    /// other rate limits, by <c>RateLimitPolicies.Problems</c>.
+    /// </summary>
+    public IEnumerable<string> Problems()
+    {
+        if (MaxFailedAttempts < 1)
+        {
+            yield return $"{SectionName}:{nameof(MaxFailedAttempts)} is {MaxFailedAttempts}, which must be at least 1.";
+        }
+
+        if (LockoutMinutes < 1)
+        {
+            yield return $"{SectionName}:{nameof(LockoutMinutes)} is {LockoutMinutes}, which must be at least 1.";
+        }
+    }
 }

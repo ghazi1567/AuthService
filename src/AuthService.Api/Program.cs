@@ -206,6 +206,12 @@ if (app.Services.GetRequiredService<IOptions<RateLimitOptions>>().Value.Problems
     throw new InvalidOperationException(string.Join(" ", rateLimitProblems));
 }
 
+// A lockout setting below 1 stops the deployment instead of locking on the first wrong password, or not locking at all.
+if (app.Services.GetRequiredService<IOptions<LoginProtectionOptions>>().Value.Problems().ToList() is { Count: > 0 } lockoutProblems)
+{
+    throw new InvalidOperationException(string.Join(" ", lockoutProblems));
+}
+
 // Outside the exception handler, so a request that ends in an error is counted with its 500.
 app.UseMiddleware<RequestMetricsMiddleware>();
 app.UseExceptionHandler();

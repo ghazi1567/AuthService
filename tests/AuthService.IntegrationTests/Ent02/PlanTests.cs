@@ -67,11 +67,18 @@ public sealed class PlanTests(PostgresContainerFixture postgres) : AuthApiTestBa
     {
         var ct = TestContext.Current.CancellationToken;
         var (adminToken, product) = await ProductWithLimitsAsync(ct);
-        await PostAsync(PlansRoute(product.Id), new { key = "growth", name = "Growth",
-            values = new Dictionary<string, long?> { ["contacts.reachable"] = 50_000, ["seats"] = 5 } }, adminToken, ct);
+        await PostAsync(PlansRoute(product.Id), new
+        {
+            key = "growth",
+            name = "Growth",
+            values = new Dictionary<string, long?> { ["contacts.reachable"] = 50_000, ["seats"] = 5 }
+        }, adminToken, ct);
 
-        var replaced = await PutAsync($"{PlansRoute(product.Id)}/growth", new { name = "Growth 2026",
-            values = new Dictionary<string, long?> { ["contacts.reachable"] = 60_000 } }, adminToken, ct);
+        var replaced = await PutAsync($"{PlansRoute(product.Id)}/growth", new
+        {
+            name = "Growth 2026",
+            values = new Dictionary<string, long?> { ["contacts.reachable"] = 60_000 }
+        }, adminToken, ct);
 
         replaced.StatusCode.ShouldBe(HttpStatusCode.OK);
         var plan = (await replaced.Content.ReadFromJsonAsync<PlanDto>(Json, ct))!;
@@ -100,8 +107,12 @@ public sealed class PlanTests(PostgresContainerFixture postgres) : AuthApiTestBa
         var ct = TestContext.Current.CancellationToken;
         var (adminToken, product) = await ProductWithLimitsAsync(ct);
 
-        var response = await PostAsync(PlansRoute(product.Id), new { key = "growth", name = "Growth",
-            values = new Dictionary<string, long?> { ["seats"] = 5, ["rockets.launched"] = 3 } }, adminToken, ct);
+        var response = await PostAsync(PlansRoute(product.Id), new
+        {
+            key = "growth",
+            name = "Growth",
+            values = new Dictionary<string, long?> { ["seats"] = 5, ["rockets.launched"] = 3 }
+        }, adminToken, ct);
 
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
         var problem = await ReadProblemAsync(response, ct);
@@ -133,10 +144,18 @@ public sealed class PlanTests(PostgresContainerFixture postgres) : AuthApiTestBa
         var ct = TestContext.Current.CancellationToken;
         var (adminToken, product) = await ProductWithLimitsAsync(ct);
 
-        var refused = await PostAsync(PlansRoute(product.Id), new { key = "growth", name = "Growth",
-            values = new Dictionary<string, long?> { ["ai.assistant"] = 5 } }, adminToken, ct);
-        var allowed = await PostAsync(PlansRoute(product.Id), new { key = "scale", name = "Scale",
-            values = new Dictionary<string, long?> { ["ai.assistant"] = 1 } }, adminToken, ct);
+        var refused = await PostAsync(PlansRoute(product.Id), new
+        {
+            key = "growth",
+            name = "Growth",
+            values = new Dictionary<string, long?> { ["ai.assistant"] = 5 }
+        }, adminToken, ct);
+        var allowed = await PostAsync(PlansRoute(product.Id), new
+        {
+            key = "scale",
+            name = "Scale",
+            values = new Dictionary<string, long?> { ["ai.assistant"] = 1 }
+        }, adminToken, ct);
 
         refused.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
         (await ReadProblemAsync(refused, ct)).Code.ShouldBe("value_invalid");
@@ -149,8 +168,12 @@ public sealed class PlanTests(PostgresContainerFixture postgres) : AuthApiTestBa
         var ct = TestContext.Current.CancellationToken;
         var (adminToken, product) = await ProductWithLimitsAsync(ct);
 
-        var plan = await PostAsync(PlansRoute(product.Id), new { key = "growth", name = "Growth",
-            values = new Dictionary<string, long?> { ["seats"] = 0 } }, adminToken, ct);
+        var plan = await PostAsync(PlansRoute(product.Id), new
+        {
+            key = "growth",
+            name = "Growth",
+            values = new Dictionary<string, long?> { ["seats"] = 0 }
+        }, adminToken, ct);
         var limit = await PostAsync($"/api/auth/admin/applications/{product.Id}/limits",
             new { limits = new[] { new { key = "seats", label = "Users", unit = "users", defaultValue = 0 } } }, adminToken, ct);
 

@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using AuthService.Api.Features.Audit;
 using AuthService.Api.Features.BuiltIn;
+using AuthService.Api.Features.Invitations;
 using AuthService.Api.Features.Members;
 using AuthService.Api.Features.Roles;
 using AuthService.Api.Features.Signup;
@@ -179,6 +180,97 @@ public sealed class MembersTests(PostgresContainerFixture postgres) : AuthApiTes
         (await SetStatusAsync(t.OwnerToken, invited.MembershipId, "Disabled", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
     }
 
+    [Fact]
+    public async Task TEN07_EnablingAnInvitationThatWasNeverAcceptedReturnsItToInvitedUntilThePersonAccepts()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = await TenantAsync(ct);
+        var invitee = await InviteExistingPersonAsync(t, "invited@other.com", ct);
+        (await SetStatusAsync(t.OwnerToken, invitee.MembershipId, "Disabled", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await AcceptAsync(invitee, ct)).StatusCode.ShouldBe(HttpStatusCode.Gone, "a disabled invitation cannot be accepted");
+
+        var enable = await SetStatusAsync(t.OwnerToken, invitee.MembershipId, "Active", ct);
+
+        enable.StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await enable.Content.ReadFromJsonAsync<MemberItem>(Json, ct))!.Status.ShouldBe("Invited");
+        (await StatusOfAsync(invitee.MembershipId, ct)).ShouldBe(MembershipStatus.Invited);
+        (await ExchangeAsync(invitee.IdentityToken, t.Owner.TenantId, t.Product.Id, ct)).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+
+        (await AcceptAsync(invitee, ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await ExchangeAsync(invitee.IdentityToken, t.Owner.TenantId, t.Product.Id, ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task TEN07_Concurrency_AcceptingWhileBeingDisabledNeverMakesAnUnacceptedMemberActive()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = await TenantAsync(ct);
+        var invitee = await InviteExistingPersonAsync(t, "invited@other.com", ct);
+
+        var accept = AcceptAsync(invitee, ct);
+        var disable = SetStatusAsync(t.OwnerToken, invitee.MembershipId, "Disabled", ct);
+        await Task.WhenAll(accept, disable);
+        (await disable).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await SetStatusAsync(t.OwnerToken, invitee.MembershipId, "Active", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        var accepted = (await accept).StatusCode == HttpStatusCode.OK;
+        (await StatusOfAsync(invitee.MembershipId, ct)).ShouldBe(accepted ? MembershipStatus.Active : MembershipStatus.Invited);
+    }
+
+    [Fact]
+    public async Task TEN07_AnAcceptedMemberWhoIsDisabledAndEnabledIsActiveAgain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = await TenantAsync(ct);
+        var invitee = await InviteExistingPersonAsync(t, "invited@other.com", ct);
+        (await AcceptAsync(invitee, ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await SetStatusAsync(t.OwnerToken, invitee.MembershipId, "Disabled", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        (await SetStatusAsync(t.OwnerToken, invitee.MembershipId, "Active", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        (await StatusOfAsync(invitee.MembershipId, ct)).ShouldBe(MembershipStatus.Active);
+    }
+
+    [Fact]
+    public async Task TEN07_AnActiveMemberWithAnUnusedInvitationCountsAsAccepted()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = await TenantAsync(ct);
+        var invitee = await InviteExistingPersonAsync(t, "invited@other.com", ct);
+
+        // How a membership enabled before this rule existed looks: Active, with its invitation never used.
+        await SetMembershipStatusesAsync("invited@other.com", MembershipStatus.Active, ct);
+        (await SetStatusAsync(t.OwnerToken, invitee.MembershipId, "Disabled", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        (await SetStatusAsync(t.OwnerToken, invitee.MembershipId, "Active", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        (await StatusOfAsync(invitee.MembershipId, ct)).ShouldBe(MembershipStatus.Active);
+    }
+
+    [Fact]
+    public async Task TEN07_ReturningToInvitedNeedsAFreeSeatOnlyWhileTheInvitationCanStillBeAccepted()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = await TenantAsync(ct, maxSeats: 2);
+        var invitee = await InviteExistingPersonAsync(t, "invited@other.com", ct);
+        (await SetStatusAsync(t.OwnerToken, invitee.MembershipId, "Disabled", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        var other = await AddMemberAsync(t.Owner.TenantId, "other@other.com", ct);
+        await GrantAsync(t, other, ct);
+
+        var refused = await SetStatusAsync(t.OwnerToken, invitee.MembershipId, "Active", ct);
+
+        refused.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        (await ReadProblemAsync(refused, ct)).Code.ShouldBe("no_seat_available");
+        (await StatusOfAsync(invitee.MembershipId, ct)).ShouldBe(MembershipStatus.Disabled);
+
+        // An expired invitation holds no seat (sending it again is what checks for one), so there is nothing to refuse.
+        await WithDbAsync(db => db.Invitations.ExecuteUpdateAsync(
+            setters => setters.SetProperty(invitation => invitation.ExpiresAt, DateTimeOffset.UtcNow.AddMinutes(-1)), ct));
+        (await SetStatusAsync(t.OwnerToken, invitee.MembershipId, "Active", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await StatusOfAsync(invitee.MembershipId, ct)).ShouldBe(MembershipStatus.Invited);
+        (await SeatsUsedAsync(t.OwnerToken, ct)).ShouldBe(2);
+    }
+
     [Theory]
     [InlineData("Invited")]
     [InlineData("Deleted")]
@@ -345,6 +437,23 @@ public sealed class MembersTests(PostgresContainerFixture postgres) : AuthApiTes
         (await PutAsync(MemberAccessEndpoints.RouteFor(member.MembershipId, t.Product.Id), new { }, t.OwnerToken, ct)).IsSuccessStatusCode.ShouldBeTrue();
 
     private sealed record Member(Guid UserId, Guid MembershipId, string IdentityToken);
+
+    private sealed record Invitee(Guid MembershipId, string IdentityToken, string Link);
+
+    /// <summary>Invites someone who already has an account, with a seat in the product, through the real endpoint.</summary>
+    private async Task<Invitee> InviteExistingPersonAsync(Tenant t, string email, CancellationToken ct)
+    {
+        await SignUpVerifiedAsync("Member Co " + email, email, ct);
+        var role = await CreateRoleAsync(t.OwnerToken, "Support", ct);
+        var response = await PostAsync(InvitationEndpoints.InviteRoute, new InviteRequest(email, [role], [t.Product.Id]), t.OwnerToken, ct);
+        response.StatusCode.ShouldBe(HttpStatusCode.Created);
+        var invitation = (await response.Content.ReadFromJsonAsync<InvitationResponse>(Json, ct))!;
+        var link = await WaitForEmailTokenAsync(email, "You have been invited to Acme Ltd");
+        return new Invitee(invitation.MembershipId, (await LoginForTokensAsync(email, ct)).AccessToken, link);
+    }
+
+    private Task<HttpResponseMessage> AcceptAsync(Invitee invitee, CancellationToken ct) =>
+        PostAsync(InvitationEndpoints.AcceptRoute, new AcceptInvitationRequest(invitee.Link, null), invitee.IdentityToken, ct);
 
     private async Task<Member> AddMemberAsync(Guid tenantId, string email, CancellationToken ct, MembershipStatus status = MembershipStatus.Active)
     {
