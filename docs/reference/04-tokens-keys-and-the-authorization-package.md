@@ -397,7 +397,7 @@ Readiness and metrics: `GET /health/ready` is 503 with `"signingKey":"failed"` w
 | `Auth:Tokens:SigningKeyRotationDays` / `Auth__Tokens__SigningKeyRotationDays` | 90 | `IdentityTokenOptions` | How long a key signs. |
 | `Auth:Tokens:SigningKeyPrePublishHours` / `Auth__Tokens__SigningKeyPrePublishHours` | 24 | `IdentityTokenOptions` | How early a new key is published. Must exceed the longest time a product keeps a stale key set (default package cache 10 minutes). |
 | `Auth:Tokens:SigningKeyPostRetireHours` / `Auth__Tokens__SigningKeyPostRetireHours` | 24 | `IdentityTokenOptions` | How long a retired key still validates. Must exceed the longest token life (15 minutes). |
-| `Auth:Tokens:SigningKeyRefreshSeconds` / `Auth__Tokens__SigningKeyRefreshSeconds` | 60 | `IdentityTokenOptions` | How often each instance reloads; also how quickly another instance's emergency rotation is seen. |
+| `Auth:Tokens:SigningKeyRefreshSeconds` / `Auth__Tokens__SigningKeyRefreshSeconds` | 60 | `IdentityTokenOptions` | How often each instance reloads; also how quickly another instance's emergency rotation is seen. Above 86400 stops startup; below 1 is read as 1. |
 
 ### Failure modes and production debugging
 

@@ -212,6 +212,12 @@ if (app.Services.GetRequiredService<IOptions<LoginProtectionOptions>>().Value.Pr
     throw new InvalidOperationException(string.Join(" ", lockoutProblems));
 }
 
+// A signing-key refresh interval too large for the worker to wait would leave it spinning and never refreshing keys.
+if (app.Services.GetRequiredService<IOptions<IdentityTokenOptions>>().Value.Problems().ToList() is { Count: > 0 } tokenProblems)
+{
+    throw new InvalidOperationException(string.Join(" ", tokenProblems));
+}
+
 // Outside the exception handler, so a request that ends in an error is counted with its 500.
 app.UseMiddleware<RequestMetricsMiddleware>();
 app.UseExceptionHandler();

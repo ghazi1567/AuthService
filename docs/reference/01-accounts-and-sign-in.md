@@ -946,7 +946,7 @@ Background workers: `SigningKeyWorker` (interval `Auth:Tokens:SigningKeyRefreshS
 | `Auth:Tokens:SigningKeyRotationDays` (`Auth__Tokens__SigningKeyRotationDays`) | 90 | `IdentityTokenOptions` | How long a key signs. |
 | `Auth:Tokens:SigningKeyPrePublishHours` (`Auth__Tokens__SigningKeyPrePublishHours`) | 24 | `IdentityTokenOptions` | New key is published this long before it signs. |
 | `Auth:Tokens:SigningKeyPostRetireHours` (`Auth__Tokens__SigningKeyPostRetireHours`) | 24 | `IdentityTokenOptions` | A retired key still validates for this long. |
-| `Auth:Tokens:SigningKeyRefreshSeconds` (`Auth__Tokens__SigningKeyRefreshSeconds`) | 60 | `IdentityTokenOptions` | How often each instance reloads keys. |
+| `Auth:Tokens:SigningKeyRefreshSeconds` (`Auth__Tokens__SigningKeyRefreshSeconds`) | 60 | `IdentityTokenOptions` | How often each instance reloads keys. Above 86400 stops startup. |
 | `Auth:Tokens:ServiceTokenMinutes`, `ProductTokenMinutes` | 10, 15 | `IdentityTokenOptions` | Other token kinds; not used by identity tokens. |
 
 The API refuses to start if there is no signing key it can load: `Program.cs` calls `SigningKeyService.RefreshAsync` before serving, so a missing encryption secret or unreachable database stops the deployment rather than the first login.
