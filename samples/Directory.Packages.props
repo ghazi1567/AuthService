@@ -14,7 +14,7 @@
 
   <ItemGroup Label="Tokens (kept in step with the repository)">
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
-    <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.22.0" />
+    <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.26.0" />
   </ItemGroup>
 
   <ItemGroup Label="Testing (kept in step with the repository)">
