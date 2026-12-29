@@ -188,7 +188,7 @@ Verify flow (`EmailVerificationService.VerifyAsync`):
 5. Set `users.email_verified_at = now` where it was null. Only if a row changed, record `AuditActions.EmailVerified` and `SaveChangesAsync`.
 6. Mark all the person's other unused tokens used. Commit. Result `Verified`.
 
-Resend flow (`EmailVerificationService.ResendAsync`): normalised email from `EmailNormalizer.Normalize`; find the user; return silently if none or already verified; return silently if any token has `created_at` newer than now minus the cooldown; otherwise `Issue(...)` and save (token row and outbox row in one transaction). If the account was removed meanwhile (a withdrawn invitation), the foreign key fails, nothing is saved and the answer is still 202.
+Resend flow (`EmailVerificationService.ResendAsync`): normalised email from `EmailNormalizer.Normalize`; find the user; return silently if none or already verified; begin a transaction and take a per-account advisory lock, so simultaneous requests queue one email (SEC-46); return silently if any token has `created_at` newer than now minus the cooldown; otherwise `Issue(...)` and save and commit (token row and outbox row in one transaction). If the account was removed meanwhile (a withdrawn invitation), the foreign key fails, nothing is saved and the answer is still 202.
 
 Data:
 
@@ -740,7 +740,7 @@ Rules:
 | `POST /api/auth/password/forgot` | None; shared rate limit policy `password-forgot` | `PasswordResetEndpoints.ForgotAsync` (`src/AuthService.Api/Features/PasswordReset/PasswordResetEndpoints.cs`) | `PasswordResetService.RequestAsync` | Body `{ "email" }`. Always 202 with "If that email belongs to an account, a password reset link has been sent." |
 | `POST /api/auth/password/reset` | None; shared rate limit policy `password-reset`, with its own counter | `PasswordResetEndpoints.ResetAsync` | `PasswordResetService.ResetAsync` | Body `{ "token", "newPassword" }`. 200 `{ "reset": true }`. |
 
-Request flow (`RequestAsync`): find the user by normalised email (none: return); return if a `password_reset_tokens` row for the user has `created_at` newer than the cooldown; create a token with `SecretToken.NewValue()`; add a `PasswordResetToken` (hash only, `expires_at = now + TokenMinutes`) and enqueue `EmailTemplate.PasswordReset` with the raw token in the outbox; one `SaveChangesAsync`. It applies to every account, including unverified ones and people with no password yet. If the account was removed meanwhile (a withdrawn invitation), the foreign key fails, nothing is saved and the answer is still 202.
+Request flow (`RequestAsync`): find the user by normalised email (none: return); begin a transaction and take a per-account advisory lock, so simultaneous requests queue one email (SEC-46); return if a `password_reset_tokens` row for the user has `created_at` newer than the cooldown; create a token with `SecretToken.NewValue()`; add a `PasswordResetToken` (hash only, `expires_at = now + TokenMinutes`) and enqueue `EmailTemplate.PasswordReset` with the raw token in the outbox; one `SaveChangesAsync`, commit. It applies to every account, including unverified ones and people with no password yet. If the account was removed meanwhile (a withdrawn invitation), the foreign key fails, nothing is saved and the answer is still 202.
 
 Reset flow (`ResetAsync`):
 
