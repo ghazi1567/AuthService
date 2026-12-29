@@ -1,10 +1,10 @@
-# syntax=docker/dockerfile:1
-
 # AuthService container images.
 #   API image (default target):   docker build -t authservice-api .
 #   Migration image (one-off job): docker build --target migrate -t authservice-migrate .
 #   Web console image:            docker build --target web -t authservice-web .
 # The API never migrates on startup (docs/decisions/0003): run the migration image against the database before starting a new version.
+# There is no "syntax" line on purpose: it would download a build frontend by a tag that can change. The one built into BuildKit is
+# used, so updating Docker, or the BuildKit the publishing workflow uses, updates it. Do not add the line back without a digest.
 
 # The build stages always run on the machine doing the build (BUILDPLATFORM): the published output is the same for every processor, and
 # the migration bundle is cross-compiled for the target. So an image for another processor (arm64) is not compiled under emulation.
