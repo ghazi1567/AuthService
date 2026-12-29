@@ -85,8 +85,9 @@ public static class AuditPaging
 
     /// <summary>
     /// The names of the people and products behind a page of entries, in two small reads. When the reader is an organisation's admin
-    /// (<paramref name="onlyMembersOf"/>), a person is named only if they belong to that organisation: someone from another organisation,
-    /// or a platform admin acting from outside it, stays "a person" and their email is not shown. A platform admin sees every name.
+    /// (<paramref name="onlyMembersOf"/>), a person is named only if they have joined that organisation: someone from another one, a
+    /// platform admin acting from outside it, or someone who never accepted its invitation (SEC-44) stays "a person", and their email is
+    /// not shown. A platform admin sees every name.
     /// </summary>
     private static async Task<Dictionary<(AuditActorType Type, Guid Id), string>> ActorNamesAsync(
         AuthDbContext db,
@@ -102,7 +103,12 @@ public static class AuditPaging
             var users = db.Users.AsNoTracking().Where(user => userIds.Contains(user.Id));
             if (onlyMembersOf is { } tenant)
             {
-                users = users.Where(user => db.TenantMemberships.Any(membership => membership.TenantId == tenant && membership.UserId == user.Id));
+                // Joined, by the rule of the member list (SEC-35): Active, or Disabled with no invitation left unused. An invitation can be
+                // sent to anyone's address, so sending one must not reveal who they are.
+                users = users.Where(user => db.TenantMemberships.Any(membership => membership.TenantId == tenant && membership.UserId == user.Id
+                    && (membership.Status == MembershipStatus.Active
+                        || (membership.Status == MembershipStatus.Disabled && !db.Invitations.Any(invitation =>
+                            invitation.TenantId == tenant && invitation.MembershipId == membership.Id && invitation.UsedAt == null)))));
             }
 
             foreach (var user in await users.Select(user => new { user.Id, user.DisplayName, user.Email }).ToListAsync(cancellationToken))
