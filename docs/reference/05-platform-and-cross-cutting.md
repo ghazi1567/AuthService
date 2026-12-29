@@ -46,8 +46,8 @@ Rules it enforces:
   (`DetailPattern`). The column is `audit_entries.detail` `varchar(128)` (migration `AuditDetailUpTo128`).
 - **Append-only, enforced by the database.** Triggers `audit_entries_append_only` (BEFORE UPDATE OR DELETE) and `audit_entries_no_truncate`
   (BEFORE TRUNCATE) call `audit_entries_guard()`, which raises `audit_entries is append-only: <op> is not allowed`. The only exception is
-  a `DELETE` inside a transaction where `auth.audit_purge` is `on`, which only `AuditRetention.PurgeAsync` sets (with
-  `set_config('auth.audit_purge', 'on', true)`, valid for that transaction only). Created by hand in migration `20261031194633_AddAuditLog`.
+  a `DELETE` inside a transaction where `auth.audit_purge` is `on`, which the database function `purge_audit_entries` sets for its own
+  delete. Created by hand in migrations `20261031194633_AddAuditLog` and `AuditPurgeFunction`.
 - **No endpoint edits or deletes entries.** There are no PUT/PATCH/DELETE routes (test `AUD_TC4_...`).
 - **No foreign keys on purpose.** `audit_entries` refers to users, tenants and products by id only, so an entry outlives what it refers to
   (comment in `AuditEntryConfiguration`).
@@ -158,8 +158,10 @@ Libraries: EF Core with Npgsql; PostgreSQL triggers (PL/pgSQL).
 #### Retention worker
 
 `AuditRetentionWorker` (`src/AuthService.Api/Features/Audit/AuditRetention.cs`) runs `AuditRetention.PurgeAsync` once at startup and then every
-`Auth:Audit:RetentionCheckSeconds` (default 86 400). `PurgeAsync` computes `cutoff = now - RetentionDays`, opens a transaction, sets
-`auth.audit_purge` on for that transaction and runs `ExecuteDeleteAsync` for `occurred_at < cutoff`.
+`Auth:Audit:RetentionCheckSeconds` (default 86 400). `PurgeAsync` computes `cutoff = now - RetentionDays` and calls `purge_audit_entries(cutoff)`.
+The function (`SECURITY DEFINER`, owned by the schema owner, fixed `search_path`) deletes entries older than the cutoff, but never
+anything newer than 30 days (720 hours), whatever it is passed; a `NULL` removes nothing (AUTH-317). The caller's `TimeZone` does not
+move that floor: it is counted in hours and the function runs in UTC.
 
 - If `Auth:Audit:RetentionEnabled` is `false` the worker logs `The audit retention worker is disabled; old entries will not be deleted automatically.` and exits.
 - On an error it logs `The audit retention job failed; trying again later.` and retries after the interval, or after one hour if the interval is longer.
@@ -170,7 +172,7 @@ Libraries: EF Core with Npgsql; PostgreSQL triggers (PL/pgSQL).
 
 | Setting (both forms) | Default | Defined in | What changes if it differs |
 |---|---|---|---|
-| `Auth:Audit:RetentionDays` / `Auth__Audit__RetentionDays` | `365` | `AuditOptions` | Entries older than this are deleted at the next run. Lowering it deletes history at the next run, and there is no undo |
+| `Auth:Audit:RetentionDays` / `Auth__Audit__RetentionDays` | `365` | `AuditOptions` | Entries older than this are deleted at the next run. Lowering it deletes history at the next run, and there is no undo. Below 30 stops startup |
 | `Auth:Audit:RetentionEnabled` / `Auth__Audit__RetentionEnabled` | `true` | `AuditOptions` | `false` stops all automatic deletion (the integration test factory sets it to `false`) |
 | `Auth:Audit:RetentionCheckSeconds` / `Auth__Audit__RetentionCheckSeconds` | `86400` | `AuditOptions` | How often the job runs; minimum effective value is 1 second |
 | `Auth:Proxy:*` / `Auth__Proxy__*` | none | `ProxyOptions` | Decides whether `source_ip` is the visitor or the proxy (next sections) |
@@ -208,6 +210,7 @@ Likely production causes:
 | `source_ip` is null | The entry was made outside a request (system actions such as the first signing key at startup) | Entries with `actor_type = 'System'` |
 | Expected event missing | The action is not in the "Not audited" list above, or the action failed and rolled back | `SELECT action, count(*) FROM audit_entries GROUP BY 1 ORDER BY 1;` and search the code for the constant |
 | Table grows without end | Retention worker disabled, or failing | Look for `The audit retention worker is disabled` or `The audit retention job failed` in the logs; `SELECT min(occurred_at) FROM audit_entries;` |
+| Retention logs `permission denied for function purge_audit_entries` | `db-roles.sql` is from an older release or has not run since the migration | Run this release's `deploy/db-roles.sql`. A restricted role of your own also needs `EXECUTE` on the function |
 | A manual cleanup fails with `audit_entries is append-only: DELETE is not allowed` | The trigger works as designed | Do not drop it; set `auth.audit_purge` inside your own transaction only for a deliberate purge |
 | `actorName` is null for a person you expect | The reader is a tenant admin and the person has no membership in their tenant, or the user row was removed | `SELECT 1 FROM tenant_memberships WHERE tenant_id = '<tenant>' AND user_id = '<actor>';` |
 
@@ -227,8 +230,9 @@ LIMIT 50;
   human sentence. The README states the same rule.
 - **Why the database enforces append-only.** Application code could be changed to edit entries; the triggers are a second lock. The compose
   stack connects the API as `auth_app` (AUTH-299, `deploy/db-roles.sql`), which does not own the table: it cannot drop or disable the
-  triggers, alter or truncate the table, or update an entry. It keeps `DELETE` because the retention job runs in the API, so **it can
-  still delete entries**; closing that needs retention to run under its own role or through a database function. A deployment not using the compose file must run the script itself.
+  triggers, alter or truncate the table, or update or delete an entry. Retention goes through `purge_audit_entries`, which only
+  `auth_app` (and the owner) may run, so **someone running SQL as the API can remove only entries older than 30 days** (AUTH-317).
+  A deployment not using the compose file must run the script itself, after the migrations.
 - **Open question: `ApiKey` actor type is unused.** `AuditActorType.ApiKey` exists and the README says the audit log has an "API key" actor,
   but `AuditActor` has no factory for it and no code records it. API-key admin events are recorded with the creating user as actor.
   **Unknown:** whether API-key calls (`POST /api/auth/apikeys/validate`) are meant to be audited later.

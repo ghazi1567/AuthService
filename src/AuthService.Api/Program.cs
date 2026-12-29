@@ -213,6 +213,12 @@ if (app.Services.GetRequiredService<IOptions<LoginProtectionOptions>>().Value.Pr
     throw new InvalidOperationException(string.Join(" ", lockoutProblems));
 }
 
+// An audit retention shorter than the database will delete stops the deployment instead of quietly keeping entries longer.
+if (app.Services.GetRequiredService<IOptions<AuditOptions>>().Value.Problems().ToList() is { Count: > 0 } auditProblems)
+{
+    throw new InvalidOperationException(string.Join(" ", auditProblems));
+}
+
 // Outside the exception handler, so a request that ends in an error is counted with its 500.
 app.UseMiddleware<RequestMetricsMiddleware>();
 app.UseExceptionHandler();

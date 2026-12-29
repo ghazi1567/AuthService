@@ -210,6 +210,18 @@ If you use a Cloudflare Tunnel, take the new `docker-compose.tunnel.yml` as well
 --remove-orphans`. The API connects as `auth` again. The unused role does no harm; to remove it, run
 `docker compose exec db psql -U auth -d auth -c "DROP OWNED BY auth_app; DROP ROLE auth_app;"`.
 
+### Updating to the release that restricts audit deletion
+
+From this release the API can no longer delete audit entries itself: retention calls a database function, and `db-roles.sql` grants it.
+
+- **Download the release's `db-roles.sql`** over the old one before `docker compose up -d`. With the old file the API runs, but its role
+  is not allowed to call the function, so old entries are not removed (the retention job logs an error) and the right to delete stays.
+- `Auth__Audit__RetentionDays`, if you set it, must be at least 30, or the API does not start.
+- **During the update**, once `db-roles` has run, the previous API version can no longer delete old entries. If its daily retention job
+  runs in that moment it logs `The audit retention job failed; trying again later.` and nothing is lost.
+- **Going back** to the previous version needs that release's `db-roles.sql` as well, then `docker compose run --rm db-roles`: it gives the
+  right to delete back. Without it the old version runs, but old entries are not removed. The unused function does no harm.
+
 ### What the proxy and the stack do for you
 
 - **HTTPS** for both names, renewed automatically, with HTTP redirected to HTTPS and a Strict-Transport-Security header. Keep the `caddy_data`
