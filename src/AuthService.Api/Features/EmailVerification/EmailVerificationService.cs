@@ -1,6 +1,7 @@
 using AuthService.Api.Common;
 using AuthService.Api.Features.Audit;
 using AuthService.Api.Email;
+using AuthService.Api.Tokens;
 using AuthService.Infrastructure.Persistence;
 using AuthService.Infrastructure.Persistence.Entities;
 using Microsoft.EntityFrameworkCore;
@@ -73,6 +74,9 @@ public sealed class EmailVerificationService(
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
+        // Before the token, the same order as a password reset and an invitation withdrawal, which removes both: no deadlock.
+        await db.LockUserAsync(stored.UserId, cancellationToken);
+
         // Claim the token with one conditional update. If the same link is opened twice at the same moment, the database
         // lets one request change the row; the other waits, sees zero rows, and finds the address already verified.
         var claimed = await db.EmailVerificationTokens
@@ -132,12 +136,19 @@ public sealed class EmailVerificationService(
 
         // Earlier links stay valid until they expire, so a delayed first email still works.
         Issue(user.Id, user.Email, now);
-        await db.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException exception) when (exception.IsForeignKeyViolation())
+        {
+            // The account was removed while this ran (a withdrawn invitation). Nothing was saved, so there is nothing to send.
+        }
     }
 
     private Task<bool> IsVerifiedAsync(Guid userId, CancellationToken cancellationToken) =>
         db.Users.AsNoTracking()
             .Where(user => user.Id == userId)
             .Select(user => user.EmailVerifiedAt != null)
-            .SingleAsync(cancellationToken);
+            .SingleOrDefaultAsync(cancellationToken);
 }
