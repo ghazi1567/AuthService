@@ -774,7 +774,7 @@ Collected from every `ApiProblem.Create` call (and the signup `Results.Problem`)
 | `wrong_account` | 403 | Invitation is for a different email | accept invitation |
 | `password_not_allowed` | 400 | Existing account must not set a password when accepting | accept invitation |
 | `already_member` | 409 | The email already belongs to this tenant | invite |
-| `owner_role_restricted` | 403 | Only an Owner can invite, give, remove or disable the Owner role | invite, members, roles |
+| `owner_role_restricted` | 403 | Only an Owner can invite, give, remove or disable the Owner role, or withdraw an Owner's invitation | invite, members, roles |
 | `owner_role_immutable` | 403 | The built-in Owner role can never be edited or deleted | roles |
 | `last_owner` | 409 | Would leave the tenant without an active Owner | members, roles |
 | `roles_required` | 409 | A member must keep at least one role | assign roles |

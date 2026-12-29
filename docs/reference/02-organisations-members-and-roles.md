@@ -393,6 +393,7 @@ Rules:
   invited again (a membership that stayed would make that `409` `already_member`). A user with no password and no other membership is
   deleted too. It works on an expired invitation. An accepted or never-invited membership is `409` `invitation_not_pending`, another
   tenant's or an unknown one `404`. Audited as `auth.invitation.revoked`.
+  **Only an active Owner can withdraw an Owner's invitation** (`403` `owner_role_restricted`, nothing is removed; SEC-20).
 - **Expiry and seats.** An invitation past `expires_at` (never accepted) holds no seat: `SeatHolders` leaves its membership out of every
   seat count, with no worker (decision 0012). It stays in the list flagged `isExpired`.
 - **Accepting.** `POST /api/auth/invitations/accept` with `{"token", "password"}`. No login is needed for a new person.
@@ -444,8 +445,8 @@ Flow of `ResendAsync`: lock the membership row (`FOR UPDATE`); not found `NotFou
 refuse with `NoSeatAvailable`; otherwise replace `token_hash`, `expires_at`, `last_sent_at` on the
 same invitation row, enqueue the email, audit, save, commit. Simultaneous resends send one email (the row lock).
 
-Flow of `RevokeAsync`: find the membership's user and lock that user row (`LockUserAsync`, as accepting does, so the two take turns); lock the membership row (`FOR UPDATE`); not found `NotFound`; if not `Invited` or no unused invitation, `NotPending`;
-delete the invitations, `membership_roles`, `application_access` and the membership (children first: the foreign keys restrict); delete the
+Flow of `RevokeAsync`: find the membership's user and lock that user row (`LockUserAsync`, as accepting does, so the two take turns); lock the tenant row (`FOR NO KEY UPDATE`, so it takes turns with role and status changes); lock the membership row (`FOR UPDATE`); not found `NotFound`; if not `Invited` or no unused invitation, `NotPending`;
+if the membership holds the built-in Owner role and the caller is not an Active Owner of this tenant, `OwnerRoleRestricted`; delete the invitations, `membership_roles`, `application_access` and the membership (children first: the foreign keys restrict); delete the
 user if it has no password and no other membership; audit `auth.invitation.revoked`; save, commit. Revoke and accept take the same row
 lock, so they cannot both win.
 
@@ -514,7 +515,7 @@ What the caller sees:
 | Missing `members.invite`/`members.read`, wrong token type | `403`, empty body |
 | Bad email, role count outside 1 to 10, more than 20 products | `400` validation problem, fields `Email`, `RoleIds`, `ApplicationIds` |
 | Role of another tenant or unknown | `404` `not_found` |
-| Non-Owner invites an Owner | `403` `owner_role_restricted` |
+| Non-Owner invites an Owner, or withdraws an Owner's invitation | `403` `owner_role_restricted` |
 | Email already in this tenant (any status, any case) | `409` `already_member` |
 | Product not actively subscribed | `400` `application_not_subscribed` |
 | Product full | `409` `no_seat_available` (message lists keys) |
