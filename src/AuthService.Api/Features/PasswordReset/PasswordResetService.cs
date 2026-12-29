@@ -114,6 +114,9 @@ public sealed class PasswordResetService(
             return ResetPasswordResult.InvalidOrExpired;
         }
 
+        // Read again under the lock: wrong passwords may have locked the account while the new one was hashed. Against the older copy,
+        // clearing the lock would look like no change and not be written (SEC-24).
+        await db.Entry(user).ReloadAsync(cancellationToken);
         user.PasswordHash = newHash;
 
         // A reset ends any run of wrong passwords and any lockout (TEN-12).
