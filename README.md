@@ -297,7 +297,7 @@ The sample's `/contacts/import` refuses an import past the organisation's `conta
 | `ConnectionStrings:AuthDb` | PostgreSQL connection string. Set in `appsettings.Development.json` for local runs. |
 | `Auth:Tokens:KeyEncryptionKey` | The secret that encrypts signing keys before they are stored: 32 random bytes, base64 (`openssl rand -base64 32`). **Required outside Development and Testing**: the API refuses to start without it. Pass it as a secret (`Auth__Tokens__KeyEncryptionKey`), never in a committed file. **Losing it means losing every stored signing key.** |
 | `Auth:Tokens:SigningKeyRotationDays` / `SigningKeyPrePublishHours` / `SigningKeyPostRetireHours` | How long a key signs (default 90 days), how long before that it is published (24 h), and how long it stays published after (24 h). |
-| `Auth:Audit:RetentionDays` / `RetentionCheckSeconds` / `RetentionEnabled` | How long audit entries are kept (default 365 days), how often the cleanup job runs (default every 86,400 s, once a day, and once at startup), and whether it runs at all. |
+| `Auth:Audit:RetentionDays` / `RetentionCheckSeconds` / `RetentionEnabled` | How long audit entries are kept (default 365 days, at least 30), how often the cleanup job runs (default every 86,400 s, once a day, and once at startup), and whether it runs at all. |
 | `Auth:Cleanup:Enabled` / `IntervalSeconds` / `*Days` | The hourly cleanup of finished rows (AUTH-270): refresh tokens 7 days after they expire (a revoked one waits too, for reuse detection), verification and reset links 7 days after use or expiry, sent emails 14 days, delivered webhook events 14 days and failed ones 30, previous product secrets 7 days after they stop working. Batches of 500; one instance at a time. |
 | `Auth:Tokens:SigningKeyRefreshSeconds` | How often each instance reloads the keys and checks whether it is time to rotate. Default 60, at most 86400. |
 | `Auth:Tokens:Issuer` | `iss` claim of issued tokens. Default `AuthService`. |
@@ -313,7 +313,7 @@ The sample's `/contacts/import` refuses an import past the organisation's `conta
 | `Email:FileDirectory` | Where the `File` provider writes emails. Default `artifacts/emails` under the API project. |
 | `Email:MaxAttempts` / `Email:RetryDelaySeconds` | How often a failing email is tried (default 5 attempts, waiting 30 s, 2 min, 10 min, 1 h between them). |
 | `Email:DispatchIntervalMilliseconds` / `Email:DispatcherEnabled` | How often the background worker looks for emails to send, and whether it runs at all. |
-| `Auth:LoginProtection:MaxFailedAttempts` / `LockoutMinutes` | Wrong passwords in a row after which an account is locked, and for how long. Default 5 and 15. |
+| `Auth:LoginProtection:MaxFailedAttempts` / `LockoutMinutes` | Wrong passwords in a row after which an account is locked, and for how long. Default 5 and 15, at most 100 and 1440. |
 | `Auth:Tokens:ServiceTokenMinutes` | How long a product's service token is valid. Default 10. |
 | `Auth:Tokens:ProductTokenMinutes` | How long a product token (token exchange) is valid. Default 15. It bounds how stale the permissions inside can get. |
 | `Auth:Invitations:TokenDays` / `ResendCooldownSeconds` | How long an invitation link works (default 7 days), and how long after a link is emailed it cannot be emailed again (default 60 seconds). |
@@ -430,9 +430,10 @@ reads of the tenant's own log. API-key events are recorded when those stories la
   email that was tried.
 - **Append-only, enforced by the database.** Triggers refuse every `UPDATE`, every `TRUNCATE`, and every `DELETE` except the
   retention job's, which switches on a setting that lasts only for its own transaction. No endpoint edits or deletes entries.
-  The application's own database user can still change the triggers, so for stronger protection give it `INSERT` and `SELECT`
-  only on this table and run the retention job as a separate role.
-- **Kept for a year.** A daily job deletes entries older than `Auth:Audit:RetentionDays` (365).
+  A database user that owns the table can still change the triggers. With the restricted role that `deploy/db-roles.sql` makes,
+  the API cannot: it has no `UPDATE` or `DELETE` on this table, and retention goes through a database function that keeps the
+  last 30 days.
+- **Kept for a year.** A daily job deletes entries older than `Auth:Audit:RetentionDays` (365, at least 30).
 - **The IP is the caller's**: the connection's address, or, behind a proxy listed in `Auth:Proxy`, the client address it forwards; if the
   proxy is not listed, the proxy's own address.
 

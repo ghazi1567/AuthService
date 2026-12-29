@@ -45,8 +45,8 @@ Rules:
 - **A person whose every membership is Disabled cannot create an organisation** (`403` `account_disabled`). Without this, a token
   issued before the person was disabled could be used to give them a fresh Active membership. `AccountAccess.IsDisabled` is true only
   when the person has at least one membership and all are Disabled. An Invited-only person is not "disabled".
-- **Names are not unique** and there is no limit on how many organisations one person can create. I found no rate limit on the
-  endpoint (only login, password reset, email-verification resend, token exchange and service tokens use `RequireSharedRateLimit`).
+- **Names are not unique** and there is no cap on how many organisations one person can own. Creating them is limited to 10 an hour per
+  person (`Auth:RateLimit:CreateTenantUserLimit`, policy `create-tenant`, SEC-04).
 - **Reading the profile (TEN-05).** `GET /api/auth/tenant/me` returns `{id, name, status, createdAt}` for the tenant in the token's
   `tid` claim. A tenant id in the path, query string or body is never read (tests `AUTH_TC13_...` and `TEN05_...`). No permission is
   needed beyond holding a tenant-admin token.
@@ -169,7 +169,7 @@ Older tests do that with `ExecuteUpdateAsync`.)
 - **Fixed (AUTH-268, decision 0013):** suspension has an endpoint, an audit entry (with a reason code) and a platform console screen, and a
   tenant-admin token no longer outlives it. Open: products are not told by a webhook when an organisation is suspended or reactivated; the
   reason is one of six codes, not free text.
-- **Assumption (confirm):** unlimited organisations per person is intended. The code has no cap and no comment saying either way.
+- **Assumption (confirm):** no cap on organisations per person is intended. Only the rate limit (10 an hour) applies, and no comment says either way.
 
 ---
 
@@ -197,6 +197,8 @@ Rules:
 - **Setting the status a member already has changes nothing** and returns `200` with the member.
 - **Only this tenant's membership changes.** The same person's memberships elsewhere are untouched.
 - **Only the status changes.** Roles, access rows and history stay, so enabling restores an accepted member as they were.
+- **No display name until they accept** (SEC-35). The name belongs to the person's account, so the member list and the `PATCH` answer
+  give `displayName: null` for a membership that is `Invited`, or `Disabled` without ever accepting. The email is the one the admin typed.
 - **Enabling someone who never accepted returns them to `Invited`** (AUTH-295), with `200` and `status: "Invited"`. "Never accepted" means
   the membership's invitation is still unused (`invitations.used_at` is null). A membership with no invitation (an Owner created with the
   organisation) has nothing to accept. Disabling an *Active* member marks any unused invitation used, so someone who was Active counts as
@@ -442,21 +444,30 @@ Flow of `ResendAsync`: lock the membership row (`FOR UPDATE`); not found `NotFou
 refuse with `NoSeatAvailable`; otherwise replace `token_hash`, `expires_at`, `last_sent_at` on the
 same invitation row, enqueue the email, audit, save, commit. Simultaneous resends send one email (the row lock).
 
-Flow of `RevokeAsync`: lock the membership row (`FOR UPDATE`); not found `NotFound`; if not `Invited` or no unused invitation, `NotPending`;
+Flow of `RevokeAsync`: find the membership's user and lock that user row (`LockUserAsync`, as accepting does, so the two take turns); lock the membership row (`FOR UPDATE`); not found `NotFound`; if not `Invited` or no unused invitation, `NotPending`;
 delete the invitations, `membership_roles`, `application_access` and the membership (children first: the foreign keys restrict); delete the
 user if it has no password and no other membership; audit `auth.invitation.revoked`; save, commit. Revoke and accept take the same row
 lock, so they cannot both win.
 
+Such a person may hold password reset and email verification tokens (anyone who knows the address can ask for them), so those are deleted
+with them, in the same transaction (SEC-36, AUTH-325). Revoke first locks a password-less user's row `FOR UPDATE`, which makes a request that is saving a
+new token wait; that request then fails its foreign key, saves nothing and still answers `202`. A link used at the same moment answers `410`.
+Anyone who keeps their account keeps their tokens. Tests: `Ten08/WithdrawalWithTokensTests`.
+
 Flow of `AcceptAsync`:
 
 1. Hash the token and find the invitation by `token_hash`. Missing, `used_at` set, or `expires_at <= now`: `Gone`.
-2. Load the membership; not `Invited`: `Gone`. Load the user; `isNewPerson = password_hash is null`.
-3. New person: validate the password (`PasswordPolicy.Validate`) and hash it **before** the transaction. Existing person: require a
-   logged-in identity token for the same user and no password.
-4. In a transaction, claim the invitation with `UPDATE ... SET used_at = now WHERE id = ... AND used_at IS NULL AND expires_at > now`;
+2. Load the membership; not `Invited`: `Gone`. Tenant suspended: `TenantSuspended`. Load the user; gone (withdrawn meanwhile): `Gone`.
+3. No password yet: validate the new one (`PasswordPolicy.Validate`) and hash it **before** the transaction. These first reads only
+   decide whether to hash.
+4. In a transaction, lock the user row (`LockUserAsync`), take a fresh time and read again (SEC-19): the invitation (same
+   `token_hash`, unused, not expired) and the membership (`Invited`), else `Gone`; then the user's password.
+5. A person who has a password (including one set by a reset while this request ran) must be logged in as that user and send no
+   password: `LoginRequired`, `WrongUser` or `PasswordNotAllowed`. Nothing is written.
+6. Claim the invitation with `UPDATE ... SET used_at = now WHERE id = ... AND token_hash = ... AND used_at IS NULL AND expires_at > now`;
    zero rows: roll back, `Gone`.
-5. Activate with `UPDATE ... SET status = 'Active' WHERE id = ... AND status = 'Invited'`; zero rows: roll back, `Gone`.
-6. New person: set `password_hash`, and `email_verified_at ??= now`. Audit `InvitationAccepted` (actor = the user), save, commit.
+7. Activate with `UPDATE ... SET status = 'Active' WHERE id = ... AND status = 'Invited'`; zero rows: roll back, `Gone`.
+8. New person: set `password_hash`, and `email_verified_at ??= now`. Audit `InvitationAccepted` (actor = the user), save, commit.
 
 `LoggedInUserAsync` authenticates the JWT bearer scheme manually. A missing, invalid or *product* token (one with an `aud` claim)
 counts as "nobody".
@@ -536,9 +547,9 @@ Edge cases and half-states:
 - **Resend cooldown starts when the email is queued** (`last_sent_at = now`), not when it is actually delivered.
 - **Person used password reset before accepting:** they now have a password, so `isNewPerson` is false. The link then needs a login
   and rejects a password (`401 login_required`, `400 password_not_allowed`). The web page handles the existing-person path.
-  This follows from `AcceptInvitationService`; I did not find a test for it.
+  This also holds when the reset lands while the acceptance is in progress (`Sec19/AcceptInvitationRaceTests`).
 - **Spam filters / wrong `PublicBaseUrl`:** the invite exists (`201`) but the person never receives a working link.
-- The accept endpoint is anonymous and has no rate limit. Guessing the token is not realistic: `SecretToken.NewValue()` is 256 bits of randomness.
+- The accept endpoint is anonymous and limited per IP address to 30 calls a minute (policy `accept-invitation`, SEC-04). Sending invitations is limited per person to 100 per 10 minutes (policy `invite`; per person, so that a member who may not invite cannot use up anyone else's budget). Guessing the token is not realistic: `SecretToken.NewValue()` is 256 bits of randomness.
 
 Likely causes and how to confirm:
 
@@ -1124,7 +1135,7 @@ WHERE x.tenant_id = '<tenant>' AND x.application_id = '<application>' ORDER BY u
 
 - **Assumption (confirm):** suspension and reactivation of an organisation are meant to be done by an operator directly in the database
   for now (no endpoint exists; tests set the status in SQL).
-- **Assumption (confirm):** unlimited organisations per person, with no rate limit on `POST /api/auth/tenants`, is intended.
+- **Assumption (confirm):** no cap on organisations per person, beyond the 10 an hour rate limit, is intended.
 - **Assumption (confirm):** the web console never needs more than 10,000 rows per list (`AuthApiClient.GetAllAsync`: 200 x 50).
 - **Assumption (confirm):** "only an Owner changes Owners" was meant to cover enabling a Disabled Owner and disabling an Invited Owner
   (`MembersService.SetStatusAsync` checks Owners only when disabling an Active one).

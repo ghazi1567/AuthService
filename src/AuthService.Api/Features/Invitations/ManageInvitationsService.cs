@@ -3,6 +3,7 @@ using AuthService.Api.Email;
 using AuthService.Api.Features.Audit;
 using AuthService.Api.Features.Roles;
 using AuthService.Api.Features.Subscriptions;
+using AuthService.Api.Tokens;
 using AuthService.Infrastructure.Persistence;
 using AuthService.Infrastructure.Persistence.Entities;
 using Microsoft.EntityFrameworkCore;
@@ -218,6 +219,18 @@ public sealed class ManageInvitationsService(
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
+        // The person first, as an acceptance does (SEC-19): withdrawing may delete them, so taking this lock later could deadlock with one.
+        var userId = await db.TenantMemberships.AsNoTracking()
+            .Where(candidate => candidate.Id == membershipId && candidate.TenantId == tenantId)
+            .Select(candidate => (Guid?)candidate.UserId)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (userId is null)
+        {
+            return new RevokeInvitationResult.NotFound();
+        }
+
+        await db.LockUserAsync(userId.Value, cancellationToken);
+
         // The same row lock as resending and accepting, so a revoke and an acceptance at the same moment cannot both win.
         var membership = await db.TenantMemberships
             .FromSqlInterpolated($"SELECT * FROM tenant_memberships WHERE id = {membershipId} AND tenant_id = {tenantId} FOR UPDATE")
@@ -245,10 +258,14 @@ public sealed class ManageInvitationsService(
 
         // A person who exists only because of this invitation (no password, no other organisation) is not kept as an account nobody can
         // sign in to; anyone who has an account or belongs somewhere else is left exactly as they are.
-        await db.Users
-            .Where(user => user.Id == membership.UserId && user.PasswordHash == null
-                && !db.TenantMemberships.Any(other => other.UserId == user.Id))
-            .ExecuteDeleteAsync(cancellationToken);
+        // Their reset and verification tokens go first (the foreign keys restrict). The full row lock, unlike LockUserAsync, also makes a
+        // request that is saving a new token for this person wait, so none can appear between the two deletes (SEC-36).
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM users WHERE id = {membership.UserId} AND password_hash IS NULL FOR UPDATE", cancellationToken);
+        var removable = db.Users.Where(user => user.Id == membership.UserId && user.PasswordHash == null
+            && !db.TenantMemberships.Any(other => other.UserId == user.Id));
+        await db.PasswordResetTokens.Where(token => removable.Any(user => user.Id == token.UserId)).ExecuteDeleteAsync(cancellationToken);
+        await db.EmailVerificationTokens.Where(token => removable.Any(user => user.Id == token.UserId)).ExecuteDeleteAsync(cancellationToken);
+        await removable.ExecuteDeleteAsync(cancellationToken);
 
         audit.Record(AuditActions.InvitationRevoked, AuditActor.User(callerUserId), tenantId, membershipId.ToString());
         await db.SaveChangesAsync(cancellationToken);

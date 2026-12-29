@@ -1,5 +1,6 @@
 using AuthService.Api.Common;
 using AuthService.Api.Features.Audit;
+using AuthService.Api.Tokens;
 using AuthService.Infrastructure.Persistence;
 using AuthService.Infrastructure.Persistence.Entities;
 using Microsoft.AspNetCore.Identity;
@@ -57,7 +58,7 @@ public sealed class AcceptInvitationService(
         }
 
         var membership = await db.TenantMemberships.AsNoTracking()
-            .SingleAsync(candidate => candidate.Id == invitation.MembershipId, cancellationToken);
+            .SingleAsync(candidate => candidate.TenantId == invitation.TenantId && candidate.Id == invitation.MembershipId, cancellationToken);
         if (membership.Status != MembershipStatus.Invited)
         {
             return new AcceptInvitationResult.Gone();
@@ -69,23 +70,61 @@ public sealed class AcceptInvitationService(
             return new AcceptInvitationResult.TenantSuspended();
         }
 
-        var user = await db.Users.SingleAsync(candidate => candidate.Id == membership.UserId, cancellationToken);
-        var isNewPerson = user.PasswordHash is null;
+        var user = await db.Users.AsNoTracking().SingleOrDefaultAsync(candidate => candidate.Id == membership.UserId, cancellationToken);
+        if (user is null)
+        {
+            // The invitation was withdrawn since it was read, and the person who existed only because of it went with it.
+            return new AcceptInvitationResult.Gone();
+        }
 
+        // The slow hash is computed before the transaction, so locks are held only briefly. What was read so far only says whether to
+        // compute it: the invitation, the membership and the password are read again inside the transaction (SEC-19).
         string? newHash = null;
-        if (isNewPerson)
+        if (user.PasswordHash is null)
         {
             if (PasswordPolicy.Validate(password) is { } reason)
             {
                 return new AcceptInvitationResult.PasswordInvalid(reason);
             }
 
-            // The slow hash is computed before the transaction, so locks are held only briefly.
             newHash = passwordHasher.HashPassword(user, password!);
+        }
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        // First, as everywhere that changes a password or ends sessions (SEC-01), so a reset cannot land between the checks and the write.
+        await db.LockUserAsync(user.Id, cancellationToken);
+
+        // Fresh, because hashing and waiting for the lock take time, and the invitation may have expired meanwhile.
+        now = timeProvider.GetUtcNow();
+
+        // A link that was used, replaced by a resend, withdrawn or has expired is gone, whatever else changed.
+        var stillOpen = await db.Invitations.AsNoTracking().AnyAsync(
+                candidate => candidate.TenantId == invitation.TenantId && candidate.Id == invitation.Id
+                    && candidate.TokenHash == hash && candidate.UsedAt == null && candidate.ExpiresAt > now,
+                cancellationToken)
+            && await db.TenantMemberships.AsNoTracking().AnyAsync(
+                candidate => candidate.TenantId == invitation.TenantId && candidate.Id == membership.Id && candidate.Status == MembershipStatus.Invited,
+                cancellationToken);
+        if (!stillOpen)
+        {
+            return new AcceptInvitationResult.Gone();
+        }
+
+        user = await db.Users.SingleAsync(candidate => candidate.Id == membership.UserId, cancellationToken);
+        var isNewPerson = user.PasswordHash is null;
+        if (isNewPerson)
+        {
+            // Only if a password was removed since the first read, which nothing does.
+            if (newHash is null)
+            {
+                return new AcceptInvitationResult.Gone();
+            }
         }
         else
         {
-            // These are checked before the link is used up, so a mistake leaves the invitation as it was.
+            // These are checked before the link is used up, so a mistake leaves the invitation as it was. A person who set a password
+            // while this request ran, through a reset link, lands here too: their password is never overwritten.
             if (callerUserId is null)
             {
                 return new AcceptInvitationResult.LoginRequired();
@@ -102,11 +141,10 @@ public sealed class AcceptInvitationService(
             }
         }
 
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-
         // Claim the link with one conditional update, so two simultaneous acceptances cannot both succeed.
         var claimed = await db.Invitations
-            .Where(candidate => candidate.Id == invitation.Id && candidate.UsedAt == null && candidate.ExpiresAt > now)
+            .Where(candidate => candidate.TenantId == invitation.TenantId && candidate.Id == invitation.Id
+                && candidate.TokenHash == hash && candidate.UsedAt == null && candidate.ExpiresAt > now)
             .ExecuteUpdateAsync(setters => setters.SetProperty(candidate => candidate.UsedAt, now), cancellationToken);
         if (claimed == 0)
         {
@@ -116,7 +154,7 @@ public sealed class AcceptInvitationService(
 
         // Only an Invited membership becomes Active: one disabled since the invitation was sent stays Disabled.
         var activated = await db.TenantMemberships
-            .Where(candidate => candidate.Id == membership.Id && candidate.Status == MembershipStatus.Invited)
+            .Where(candidate => candidate.TenantId == invitation.TenantId && candidate.Id == membership.Id && candidate.Status == MembershipStatus.Invited)
             .ExecuteUpdateAsync(setters => setters.SetProperty(candidate => candidate.Status, MembershipStatus.Active), cancellationToken);
         if (activated == 0)
         {

@@ -1,11 +1,18 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Claims;
 using AuthService.Api.Common;
+using AuthService.Api.Features.ApiKeys;
+using AuthService.Api.Features.BuiltIn;
 using AuthService.Api.Features.Applications;
 using AuthService.Api.Features.EmailVerification;
+using AuthService.Api.Features.Invitations;
 using AuthService.Api.Features.Login;
+using AuthService.Api.Features.Logout;
 using AuthService.Api.Features.PasswordReset;
+using AuthService.Api.Features.Refresh;
+using AuthService.Api.Features.Tenants;
 using AuthService.Api.Features.TokenExchange;
 using AuthService.Api.Tokens;
 using Microsoft.Extensions.Options;
@@ -54,8 +61,9 @@ public static class RateLimitPolicies
                 var login = services.GetRequiredService<IOptions<LoginProtectionOptions>>().Value;
                 return Rule(policy, address, login.IpLimit, login.IpWindowMinutes);
 
-            // Asking for and using password reset links is limited per IP address.
-            case PasswordResetEndpoints.RateLimitPolicy:
+            // Asking for and using password reset links are limited per IP address, each with its own counter (SEC-04).
+            case PasswordResetEndpoints.ForgotRateLimitPolicy:
+            case PasswordResetEndpoints.ResetRateLimitPolicy:
                 var reset = services.GetRequiredService<IOptions<PasswordResetOptions>>().Value;
                 return Rule(policy, address, reset.IpLimit, reset.IpWindowMinutes);
 
@@ -69,12 +77,51 @@ public static class RateLimitPolicies
             // limited per IP address instead.
             case TokenExchangeEndpoints.RateLimitPolicy:
                 var exchange = services.GetRequiredService<IOptions<TokenExchangeOptions>>().Value;
-                var who = httpContext.User.GetUserId() is { } userId ? $"user:{userId}" : $"ip:{address}";
-                return Rule(policy, who, exchange.UserLimit, exchange.UserWindowMinutes);
+                return Rule(policy, PersonOrAddress(httpContext, address), exchange.UserLimit, exchange.UserWindowMinutes);
 
             case EmailVerificationEndpoints.ResendRateLimitPolicy:
                 var resend = services.GetRequiredService<IOptions<EmailVerificationOptions>>().Value;
                 return Rule(policy, address, resend.ResendIpLimit, resend.ResendIpWindowMinutes);
+
+            case RefreshEndpoints.RateLimitPolicy:
+                var refresh = Limits(services);
+                return Rule(policy, address, refresh.RefreshIpLimit, refresh.RefreshIpWindowMinutes);
+
+            case LogoutEndpoints.RateLimitPolicy:
+                var logout = Limits(services);
+                return Rule(policy, address, logout.LogoutIpLimit, logout.LogoutIpWindowMinutes);
+
+            case EmailVerificationEndpoints.VerifyRateLimitPolicy:
+                var verify = Limits(services);
+                return Rule(policy, address, verify.VerifyEmailIpLimit, verify.VerifyEmailIpWindowMinutes);
+
+            case InvitationEndpoints.AcceptRateLimitPolicy:
+                var accept = Limits(services);
+                return Rule(policy, address, accept.AcceptInvitationIpLimit, accept.AcceptInvitationIpWindowMinutes);
+
+            // These two count by person only for the kind of token the endpoint accepts, so a product holding a person's product token cannot
+            // use up their budget with calls that authorization will refuse.
+
+            // Per person, not per organisation: the limiter runs before authorization, so a shared counter would let a member who may
+            // not invite use up the budget of the members who may.
+            case InvitationEndpoints.InviteRateLimitPolicy:
+                var invite = Limits(services);
+                var inviter = httpContext.User.HasClaim("aud", BuiltInApplication.Audience) ? PersonOrAddress(httpContext, address) : $"ip:{address}";
+                return Rule(policy, inviter, invite.InviteUserLimit, invite.InviteUserWindowMinutes);
+
+            case CreateTenantEndpoints.RateLimitPolicy:
+                var create = Limits(services);
+                var creator = httpContext.User.HasClaim(claim => claim.Type == "aud") ? $"ip:{address}" : PersonOrAddress(httpContext, address);
+                return Rule(policy, creator, create.CreateTenantUserLimit, create.CreateTenantUserWindowMinutes);
+
+            // Per product, once its service token has been verified: products call from a few addresses. Anything else is refused by
+            // authorization and counted by address, so it cannot use up a product's budget.
+            case ApiKeyEndpoints.ValidateRateLimitPolicy:
+                var keys = Limits(services);
+                var product = IsServiceToken(httpContext.User) && httpContext.User.GetApplicationId() is { } applicationId
+                    ? $"product:{applicationId}"
+                    : $"ip:{address}";
+                return Rule(policy, product, keys.ApiKeyValidationProductLimit, keys.ApiKeyValidationProductWindowMinutes);
 
             default:
                 throw new InvalidOperationException($"There is no rate-limit policy called '{policy}'.");
@@ -93,6 +140,28 @@ public static class RateLimitPolicies
         var token = services.GetRequiredService<IOptions<ApplicationCredentialOptions>>().Value;
         var exchange = services.GetRequiredService<IOptions<TokenExchangeOptions>>().Value;
         var resend = services.GetRequiredService<IOptions<EmailVerificationOptions>>().Value;
+
+        var limits = Limits(services);
+        (string Setting, int Value)[] otherLimits =
+        [
+            Setting(nameof(limits.RefreshIpLimit), limits.RefreshIpLimit),
+            Setting(nameof(limits.LogoutIpLimit), limits.LogoutIpLimit),
+            Setting(nameof(limits.VerifyEmailIpLimit), limits.VerifyEmailIpLimit),
+            Setting(nameof(limits.AcceptInvitationIpLimit), limits.AcceptInvitationIpLimit),
+            Setting(nameof(limits.CreateTenantUserLimit), limits.CreateTenantUserLimit),
+            Setting(nameof(limits.InviteUserLimit), limits.InviteUserLimit),
+            Setting(nameof(limits.ApiKeyValidationProductLimit), limits.ApiKeyValidationProductLimit),
+        ];
+        (string Setting, int Value)[] otherWindows =
+        [
+            Setting(nameof(limits.RefreshIpWindowMinutes), limits.RefreshIpWindowMinutes),
+            Setting(nameof(limits.LogoutIpWindowMinutes), limits.LogoutIpWindowMinutes),
+            Setting(nameof(limits.VerifyEmailIpWindowMinutes), limits.VerifyEmailIpWindowMinutes),
+            Setting(nameof(limits.AcceptInvitationIpWindowMinutes), limits.AcceptInvitationIpWindowMinutes),
+            Setting(nameof(limits.CreateTenantUserWindowMinutes), limits.CreateTenantUserWindowMinutes),
+            Setting(nameof(limits.InviteUserWindowMinutes), limits.InviteUserWindowMinutes),
+            Setting(nameof(limits.ApiKeyValidationProductWindowMinutes), limits.ApiKeyValidationProductWindowMinutes),
+        ];
 
         (string Setting, int Value)[] settings =
         [
@@ -117,11 +186,21 @@ public static class RateLimitPolicies
             ($"{EmailVerificationOptions.SectionName}:{nameof(resend.ResendIpWindowMinutes)}", resend.ResendIpWindowMinutes),
         ];
 
-        return settings.Where(setting => setting.Value < 1)
+        return settings.Concat(otherLimits).Concat(otherWindows).Where(setting => setting.Value < 1)
             .Select(setting => $"{setting.Setting} is {setting.Value}, which must be at least 1.")
-            .Concat(windows.Where(window => window.Value > MaxWindowMinutes)
+            .Concat(windows.Concat(otherWindows).Where(window => window.Value > MaxWindowMinutes)
                 .Select(window => $"{window.Setting} is {window.Value}, which must be at most {MaxWindowMinutes}."));
     }
+
+    private static RateLimitOptions Limits(IServiceProvider services) => services.GetRequiredService<IOptions<RateLimitOptions>>().Value;
+
+    private static (string Setting, int Value) Setting(string name, int value) => ($"{RateLimitOptions.SectionName}:{name}", value);
+
+    private static string PersonOrAddress(HttpContext httpContext, string address) =>
+        httpContext.User.GetUserId() is { } userId ? $"user:{userId}" : $"ip:{address}";
+
+    private static bool IsServiceToken(ClaimsPrincipal user) =>
+        user.HasClaim(ServiceClaims.TokenUse, ServiceClaims.ServiceTokenUse) && user.HasClaim("aud", IdentityTokenService.ServiceAudience);
 
     /// <summary>
     /// Whose counter an address uses. One IPv6 customer normally has a whole /64, so a counter per address would give them a new one

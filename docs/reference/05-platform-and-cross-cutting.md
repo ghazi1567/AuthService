@@ -46,8 +46,8 @@ Rules it enforces:
   (`DetailPattern`). The column is `audit_entries.detail` `varchar(128)` (migration `AuditDetailUpTo128`).
 - **Append-only, enforced by the database.** Triggers `audit_entries_append_only` (BEFORE UPDATE OR DELETE) and `audit_entries_no_truncate`
   (BEFORE TRUNCATE) call `audit_entries_guard()`, which raises `audit_entries is append-only: <op> is not allowed`. The only exception is
-  a `DELETE` inside a transaction where `auth.audit_purge` is `on`, which only `AuditRetention.PurgeAsync` sets (with
-  `set_config('auth.audit_purge', 'on', true)`, valid for that transaction only). Created by hand in migration `20261031194633_AddAuditLog`.
+  a `DELETE` inside a transaction where `auth.audit_purge` is `on`, which the database function `purge_audit_entries` sets for its own
+  delete. Created by hand in migrations `20261031194633_AddAuditLog` and `AuditPurgeFunction`.
 - **No endpoint edits or deletes entries.** There are no PUT/PATCH/DELETE routes (test `AUD_TC4_...`).
 - **No foreign keys on purpose.** `audit_entries` refers to users, tenants and products by id only, so an entry outlives what it refers to
   (comment in `AuditEntryConfiguration`).
@@ -158,8 +158,10 @@ Libraries: EF Core with Npgsql; PostgreSQL triggers (PL/pgSQL).
 #### Retention worker
 
 `AuditRetentionWorker` (`src/AuthService.Api/Features/Audit/AuditRetention.cs`) runs `AuditRetention.PurgeAsync` once at startup and then every
-`Auth:Audit:RetentionCheckSeconds` (default 86 400). `PurgeAsync` computes `cutoff = now - RetentionDays`, opens a transaction, sets
-`auth.audit_purge` on for that transaction and runs `ExecuteDeleteAsync` for `occurred_at < cutoff`.
+`Auth:Audit:RetentionCheckSeconds` (default 86 400). `PurgeAsync` computes `cutoff = now - RetentionDays` and calls `purge_audit_entries(cutoff)`.
+The function (`SECURITY DEFINER`, owned by the schema owner, fixed `search_path`) deletes entries older than the cutoff, but never
+anything newer than 30 days (720 hours), whatever it is passed; a `NULL` removes nothing (AUTH-317). The caller's `TimeZone` does not
+move that floor: it is counted in hours and the function runs in UTC.
 
 - If `Auth:Audit:RetentionEnabled` is `false` the worker logs `The audit retention worker is disabled; old entries will not be deleted automatically.` and exits.
 - On an error it logs `The audit retention job failed; trying again later.` and retries after the interval, or after one hour if the interval is longer.
@@ -170,7 +172,7 @@ Libraries: EF Core with Npgsql; PostgreSQL triggers (PL/pgSQL).
 
 | Setting (both forms) | Default | Defined in | What changes if it differs |
 |---|---|---|---|
-| `Auth:Audit:RetentionDays` / `Auth__Audit__RetentionDays` | `365` | `AuditOptions` | Entries older than this are deleted at the next run. Lowering it deletes history at the next run, and there is no undo |
+| `Auth:Audit:RetentionDays` / `Auth__Audit__RetentionDays` | `365` | `AuditOptions` | Entries older than this are deleted at the next run. Lowering it deletes history at the next run, and there is no undo. Below 30 stops startup |
 | `Auth:Audit:RetentionEnabled` / `Auth__Audit__RetentionEnabled` | `true` | `AuditOptions` | `false` stops all automatic deletion (the integration test factory sets it to `false`) |
 | `Auth:Audit:RetentionCheckSeconds` / `Auth__Audit__RetentionCheckSeconds` | `86400` | `AuditOptions` | How often the job runs; minimum effective value is 1 second |
 | `Auth:Proxy:*` / `Auth__Proxy__*` | none | `ProxyOptions` | Decides whether `source_ip` is the visitor or the proxy (next sections) |
@@ -208,6 +210,7 @@ Likely production causes:
 | `source_ip` is null | The entry was made outside a request (system actions such as the first signing key at startup) | Entries with `actor_type = 'System'` |
 | Expected event missing | The action is not in the "Not audited" list above, or the action failed and rolled back | `SELECT action, count(*) FROM audit_entries GROUP BY 1 ORDER BY 1;` and search the code for the constant |
 | Table grows without end | Retention worker disabled, or failing | Look for `The audit retention worker is disabled` or `The audit retention job failed` in the logs; `SELECT min(occurred_at) FROM audit_entries;` |
+| Retention logs `permission denied for function purge_audit_entries` | `db-roles.sql` is from an older release or has not run since the migration | Run this release's `deploy/db-roles.sql`. A restricted role of your own also needs `EXECUTE` on the function |
 | A manual cleanup fails with `audit_entries is append-only: DELETE is not allowed` | The trigger works as designed | Do not drop it; set `auth.audit_purge` inside your own transaction only for a deliberate purge |
 | `actorName` is null for a person you expect | The reader is a tenant admin and the person has no membership in their tenant, or the user row was removed | `SELECT 1 FROM tenant_memberships WHERE tenant_id = '<tenant>' AND user_id = '<actor>';` |
 
@@ -227,8 +230,9 @@ LIMIT 50;
   human sentence. The README states the same rule.
 - **Why the database enforces append-only.** Application code could be changed to edit entries; the triggers are a second lock. The compose
   stack connects the API as `auth_app` (AUTH-299, `deploy/db-roles.sql`), which does not own the table: it cannot drop or disable the
-  triggers, alter or truncate the table, or update an entry. It keeps `DELETE` because the retention job runs in the API, so **it can
-  still delete entries**; closing that needs retention to run under its own role or through a database function. A deployment not using the compose file must run the script itself.
+  triggers, alter or truncate the table, or update or delete an entry. Retention goes through `purge_audit_entries`, which only
+  `auth_app` (and the owner) may run, so **someone running SQL as the API can remove only entries older than 30 days** (AUTH-317).
+  A deployment not using the compose file must run the script itself, after the migrations.
 - **Open question: `ApiKey` actor type is unused.** `AuditActorType.ApiKey` exists and the README says the audit log has an "API key" actor,
   but `AuditActor` has no factory for it and no code records it. API-key admin events are recorded with the creating user as actor.
   **Unknown:** whether API-key calls (`POST /api/auth/apikeys/validate`) are meant to be audited later.
@@ -396,17 +400,25 @@ Rate limiting slows down guessing and email flooding on the few endpoints that c
 The counters are kept in the service's own PostgreSQL database, so every instance of the API shares them (decision
 `docs/decisions/0008-rate-limit-counters-in-postgresql.md`).
 
-#### The five policies
+#### The policies
 
 Resolved in `RateLimitPolicies.Resolve` (`src/AuthService.Api/RateLimiting/SharedRateLimit.cs`). Settings are read and checked once, at startup.
 
 | Policy name | Endpoints | Counted per | Limit and window (defaults) | Settings |
 |---|---|---|---|---|
 | `login` | `POST /api/auth/login` | client IP, across all accounts | 20 per 1 minute | `Auth:LoginProtection:IpLimit`, `IpWindowMinutes` |
-| `password-reset` | `POST /api/auth/password/forgot` and `POST /api/auth/password/reset` (one shared counter) | client IP | 10 per 10 minutes | `Auth:PasswordReset:IpLimit`, `IpWindowMinutes` |
+| `password-forgot` | `POST /api/auth/password/forgot` | client IP | 10 per 10 minutes | `Auth:PasswordReset:IpLimit`, `IpWindowMinutes` |
+| `password-reset` | `POST /api/auth/password/reset` | client IP | 10 per 10 minutes | `Auth:PasswordReset:IpLimit`, `IpWindowMinutes` |
 | `service-token` | `POST /api/auth/token` | client IP, across all products | 60 per 1 minute | `Auth:Applications:TokenIpLimit`, `TokenIpWindowMinutes` |
 | `token-exchange` | `POST /api/auth/token/exchange` | signed-in person (`user:<id>`); `ip:<address>` if no valid user | 30 per 1 minute | `Auth:TokenExchange:UserLimit`, `UserWindowMinutes` |
 | `email-verification-resend` | `POST /api/auth/email/verify/resend` | client IP | 10 per 10 minutes | `Auth:EmailVerification:ResendIpLimit`, `ResendIpWindowMinutes` |
+| `email-verification` | `POST /api/auth/email/verify` | client IP | 30 per 1 minute | `Auth:RateLimit:VerifyEmailIpLimit`, `VerifyEmailIpWindowMinutes` |
+| `refresh` | `POST /api/auth/refresh` | client IP | 600 per 1 minute | `Auth:RateLimit:RefreshIpLimit`, `RefreshIpWindowMinutes` |
+| `logout` | `POST /api/auth/logout` | client IP | 300 per 1 minute | `Auth:RateLimit:LogoutIpLimit`, `LogoutIpWindowMinutes` |
+| `accept-invitation` | `POST /api/auth/invitations/accept` | client IP | 30 per 1 minute | `Auth:RateLimit:AcceptInvitationIpLimit`, `AcceptInvitationIpWindowMinutes` |
+| `invite` | `POST /api/auth/tenants/me/invitations` | person with a tenant-admin token; otherwise `ip:<address>` | 100 per 10 minutes | `Auth:RateLimit:InviteUserLimit`, `InviteUserWindowMinutes` |
+| `create-tenant` | `POST /api/auth/tenants` | person with an identity token; otherwise `ip:<address>` | 10 per 60 minutes | `Auth:RateLimit:CreateTenantUserLimit`, `CreateTenantUserWindowMinutes` |
+| `api-key-validation` | `POST /api/auth/apikeys/validate` | product (`product:<id>`) with a valid service token; otherwise `ip:<address>` | 6000 per 1 minute | `Auth:RateLimit:ApiKeyValidationProductLimit`, `ApiKeyValidationProductWindowMinutes` |
 
 Other protections are **not** this limiter: the per-account lockout in `LoginService` (5 wrong passwords, 15 minutes), the per-account
 cooldowns for emails (60 s), and the invitation resend `429` `resend_too_soon`.
@@ -498,7 +510,9 @@ Likely causes:
 - **Fail closed** (decision 0008): a store outage must not turn into unlimited guessing. Cost: a database fault also stops these endpoints,
   which could not have worked anyway.
 - **Token exchange is per person, not per address**, so one looping client cannot starve everyone and shared addresses do not penalise people.
-- **Risk: `password-reset` is one shared counter for `forgot` and `reset`.** A user who requests several links can use up the budget needed to complete a reset.
+- **Every anonymous POST has a limit** except signup, which is AUTH-290's. `EndpointInventoryTests` fails if another appears (SEC-04).
+- **Refresh and logout limits are per address and high.** With no `Auth:Proxy`, the whole web console is one address; a caller there
+  could use up the logout budget, and a logout refused with 429 leaves that refresh token valid.
 - **IPv6 by /64, not by address** (SEC-02, AUTH-289): everyone in one /64 shares a budget, as people behind one IPv4 NAT address already do. That
   includes servers of different customers when a hosting provider puts them in one /64. Only IPv4-mapped addresses are turned back into IPv4:
   behind an edge that translates IPv4 clients to IPv6 another way (NAT64), those clients would share one counter, so don't use one.
@@ -848,11 +862,11 @@ Everything under `/api/auth/admin` is mapped through `AdminEndpoints.MapAdminGro
 | `GET /metrics` | Anonymous in policy terms, restricted by network filter |
 | `POST /api/auth/signup` | |
 | `POST /api/auth/login` | Rate-limited (`login`) |
-| `POST /api/auth/refresh`, `POST /api/auth/logout` | Authenticated by the refresh token in the body |
-| `POST /api/auth/email/verify` | |
+| `POST /api/auth/refresh`, `POST /api/auth/logout` | Authenticated by the refresh token in the body; rate-limited (`refresh`, `logout`) |
+| `POST /api/auth/email/verify` | Rate-limited (`email-verification`) |
 | `POST /api/auth/email/verify/resend` | Rate-limited (`email-verification-resend`) |
-| `POST /api/auth/password/forgot`, `POST /api/auth/password/reset` | Rate-limited (`password-reset`) |
-| `POST /api/auth/invitations/accept` | Reads an identity token itself if the invitee already has an account |
+| `POST /api/auth/password/forgot`, `POST /api/auth/password/reset` | Rate-limited (`password-forgot`, `password-reset`) |
+| `POST /api/auth/invitations/accept` | Reads an identity token itself if the invitee already has an account; rate-limited (`accept-invitation`) |
 | `POST /api/auth/token` | Product client-credentials login; rate-limited (`service-token`) |
 
 **Identity token** (`IdentityToken`): `GET /api/auth/users/me`, `POST /api/auth/tenants` (create another tenant), `GET /api/auth/applications`,
@@ -1044,7 +1058,7 @@ passes each as an environment variable from `deploy/.env` (for example the API's
 | Emails (verification, reset, invitation) are not arriving | Worker not running, provider refusing, or `Failed` rows | `src/AuthService.Api/Email/EmailDeliveryService.cs`; table `email_outbox` | `SELECT status, count(*), min(created_at) FROM email_outbox GROUP BY 1;` then `last_error`; logs `attempt ... failed, will retry` and `failed for good`; metric `auth_email_outbox_messages` |
 | Email arrives but the link opens a dead page | `Email:PublicBaseUrl` points at the wrong site (with Brevo it must be absolute https) | `EmailOptions.PublicBaseUrl`, `EmailTemplates.Render` | Open the link; check `Email__PublicBaseUrl`. |
 | Everyone gets `429` `rate_limited` on login | Proxy not trusted, all visitors share one address | `Auth:Proxy` in `deploy/docker-compose.yml`, `ClientAddressHandler` | `SELECT source_ip, count(*) FROM audit_entries GROUP BY 1 ORDER BY 2 DESC LIMIT 5;` and the top rows of `rate_limit_counters` |
-| Login (or reset, resend, service token, exchange) answers `503` `rate_limit_unavailable` / "Temporarily unavailable" | Counter store unreachable or `rate_limit_counters` missing (migration not run) | `SharedRateLimitMiddleware`; `/health/ready` | Log `The rate-limit store could not be reached ... ({Policy})`; `\d rate_limit_counters`; pending migrations |
+| Any rate-limited endpoint (login, refresh, logout and the others under "Rate limiting") answers `503` `rate_limit_unavailable` / "Temporarily unavailable" | Counter store unreachable or `rate_limit_counters` missing (migration not run) | `SharedRateLimitMiddleware`; `/health/ready` | Log `The rate-limit store could not be reached ... ({Policy})`; `\d rate_limit_counters`; pending migrations |
 | `/health/ready` returns `503` | `database: failed` (unreachable or migrations pending) or `signingKey: failed` | `ReadinessService` | Logs `Not ready: ...`; `__EFMigrationsHistory`; `SELECT * FROM signing_keys;` |
 | `/health/ready` is `200` but `/metrics` is `404` for the monitoring server | Scraper's address is not in `Observability:AllowedNetworks`, or a proxy is listed so the scraper appears as a client | `ObservabilityOptions.IsAllowed` | The address the API sees (audit `source_ip` of a request from the scraper); the CIDR setting |
 | Audit entries are missing | Event is not audited, the action rolled back, or the write was rejected | `AuditActions`, `audit.Record` call site | `SELECT action, count(*) FROM audit_entries GROUP BY 1;`; look for a `500` at that time |
@@ -1064,7 +1078,7 @@ passes each as an environment variable from `deploy/.env` (for example the API's
 
 1. **Proxy trust (`Auth:Proxy`, `AuthService:Proxy`).** A wrong range either collapses every visitor into one rate-limit bucket and one audit address, or lets a caller choose their address. Review the trusted network (the whole Docker subnet in the shipped stack) and `ForwardLimit`.
 2. **Key-encryption secret (`Auth:Tokens:KeyEncryptionKey`).** One secret protects the signing keys and webhook secrets; losing or changing it is unrecoverable and rotation is not built. Review backup of the secret apart from database backups.
-3. **Fail-closed rate limiting tied to the database.** A missed migration or a database fault turns login, reset, resend, service token and token exchange into `503`. Review the deployment order (migrate before API) and the readiness probe.
+3. **Fail-closed rate limiting tied to the database.** A missed migration or a database fault turns every rate-limited endpoint (login, refresh, logout and the rest) into `503`. Review the deployment order (migrate before API) and the readiness probe.
 4. **Email delivery silent failure.** `Failed` rows are final, and bounces are invisible. Review alerts on the failed and oldest-pending gauges.
 5. **Unbounded table growth.** No cleanup for tokens and finished outbox rows; audit retention can be switched off. Review a retention policy before the tables reach production volume.
 6. **Audit append-only protection relies on triggers and database roles.** The compose stack runs the API without the right to change them (AUTH-299); check that other deployments do the same, and see the retention note under Audit log.

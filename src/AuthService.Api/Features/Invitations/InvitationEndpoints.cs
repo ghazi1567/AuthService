@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using AuthService.Api.Common;
+using AuthService.Api.RateLimiting;
 using AuthService.Api.Features.BuiltIn;
 using AuthService.Api.Tokens;
 using AuthService.Infrastructure.Persistence.Entities;
@@ -14,13 +15,18 @@ public static class InvitationEndpoints
 
     public const string AcceptRoute = "/api/auth/invitations/accept";
 
+    public const string InviteRateLimitPolicy = "invite";
+
+    public const string AcceptRateLimitPolicy = "accept-invitation";
+
     public static string ResendRouteFor(Guid membershipId) => $"{InviteRoute}/{membershipId}/resend";
 
     public static string RevokeRouteFor(Guid membershipId) => $"{InviteRoute}/{membershipId}";
 
     public static IEndpointRouteBuilder MapInvitations(this IEndpointRouteBuilder app)
     {
-        app.MapPost(InviteRoute, InviteAsync).RequireTenantPermission(PermissionKeys.MembersInvite, AccessLevel.Full);
+        app.MapPost(InviteRoute, InviteAsync).RequireTenantPermission(PermissionKeys.MembersInvite, AccessLevel.Full)
+            .RequireSharedRateLimit(InviteRateLimitPolicy);
 
         // Who has not accepted yet is part of knowing who is in the tenant, so it takes the same permission as the member list.
         app.MapGet(InviteRoute, ListPendingAsync).RequireTenantPermission(PermissionKeys.MembersRead, AccessLevel.ReadOnly);
@@ -30,7 +36,7 @@ public static class InvitationEndpoints
         app.MapDelete($"{InviteRoute}/{{membershipId:guid}}", RevokeAsync).RequireTenantPermission(PermissionKeys.MembersInvite, AccessLevel.Full);
 
         // Open to anyone holding a link. A new person has no account to log in to; an existing one is checked inside.
-        app.MapPost(AcceptRoute, AcceptAsync).AllowAnonymous();
+        app.MapPost(AcceptRoute, AcceptAsync).AllowAnonymous().RequireSharedRateLimit(AcceptRateLimitPolicy);
         return app;
     }
 

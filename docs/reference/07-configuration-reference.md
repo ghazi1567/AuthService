@@ -58,7 +58,7 @@ Rules that matter:
 - **Startup checks.** The API stops at startup, with an exception that names the setting, for: a missing connection string, a missing or
   malformed key-encryption key (outside Development and Testing), a missing or unsupported email provider, an incomplete Brevo setup, a bad
   `Auth:Proxy`, `Observability:AllowedNetworks` or `Auth:RateLimit` value, a rate limit or window below 1, a rate-limit window or cleanup
-  interval above its maximum, an `Auth:Tokens:SigningKeyRefreshSeconds` above 86400, or `Auth:LoginProtection:MaxFailedAttempts` or `LockoutMinutes` below 1. The web console stops for a missing or malformed
+  interval above its maximum, an `Auth:Tokens:SigningKeyRefreshSeconds` above 86400, or `Auth:LoginProtection:MaxFailedAttempts` or `LockoutMinutes` outside its accepted range. The web console stops for a missing or malformed
   `AuthService:Api:BaseUrl`, a bad `AuthService:Proxy`, or a bad `AuthService:Session` value. Most other numeric settings are **not validated**, so
   a nonsense value (zero, negative) is accepted silently.
 
@@ -112,8 +112,8 @@ Fixed, not settings: the algorithm (ES256 only), the clock skew accepted when va
 
 | Setting (colon / environment) | Default | Required | What it controls and what changes if it differs | Danger |
 |---|---|---|---|---|
-| `Auth:LoginProtection:MaxFailedAttempts` / `Auth__LoginProtection__MaxFailedAttempts` | `5` | No. Less than 1 stops startup | Wrong passwords in a row after which the account is locked | A very high value removes the lockout; `1` locks on the first typo |
-| `Auth:LoginProtection:LockoutMinutes` | `15` | No. Less than 1 stops startup | How long a locked account stays locked | A very short value barely slows guessing |
+| `Auth:LoginProtection:MaxFailedAttempts` / `Auth__LoginProtection__MaxFailedAttempts` | `5` | No. Accepted: 1 to 100; anything else stops startup | Wrong passwords in a row after which the account is locked | A high value weakens the lockout; `1` locks on the first typo |
+| `Auth:LoginProtection:LockoutMinutes` | `15` | No. Accepted: 1 to 1440 (one day); anything else stops startup | How long a locked account stays locked | A very short value barely slows guessing; a long one keeps out a person whose email address someone else is guessing at |
 | `Auth:PasswordReset:TokenMinutes` | `60` | No | How long a reset link works. The email states this value ("30 minutes", "1 hour", "2 days": the largest unit that divides it exactly) | Longer means a leaked link works longer |
 | `Auth:PasswordReset:RequestCooldownSeconds` | `60` | No | An account sent a reset link less than this long ago is not sent another | `0` allows email flooding of the address owner |
 | `Auth:EmailVerification:TokenHours` | `24` | No | How long a verification link works. The email states this value | |
@@ -164,7 +164,7 @@ Bound to `Auth:Webhooks` (`WebhookOptions`). Webhooks tell a product about subsc
 
 ## Rate limits
 
-The five policies and their behaviour are explained in [05](05-platform-and-cross-cutting.md#rate-limiting). Every per-policy limit and
+The policies and their behaviour are explained in [05](05-platform-and-cross-cutting.md#rate-limiting). Every per-policy limit and
 window must be at least 1; anything lower stops startup with, for example, `Auth:LoginProtection:IpLimit is 0, which must be at least 1.` A window can be at most 1440 minutes (one day); anything higher stops startup with, for example, `Auth:LoginProtection:IpWindowMinutes is 1441, which must be at most 1440.`
 "One IP" below means one IPv4 address, or one IPv6 /64.
 
@@ -174,7 +174,7 @@ window must be at least 1; anything lower stops startup with, for example, `Auth
 | `Auth:RateLimit:CleanupSeconds` | `60` | No. Accepted: 1 to 86400 (one day); anything else stops startup, naming the setting | How often expired counters are removed (kept one minute past their window) | |
 | `Auth:LoginProtection:IpLimit` | `20` | No. Less than 1 stops startup | `POST /api/auth/login` requests one IP may make per window, across all accounts | Large values disable the per-IP protection (the tests use 1000) |
 | `Auth:LoginProtection:IpWindowMinutes` | `1` | No. Accepted: 1 to 1440; anything else stops startup | Window for the login limit | |
-| `Auth:PasswordReset:IpLimit` | `10` | No. Less than 1 stops startup | Requests one IP may make to forgot and reset (one shared counter) per window | |
+| `Auth:PasswordReset:IpLimit` | `10` | No. Less than 1 stops startup | Requests one IP may make to forgot, and separately to reset, per window | |
 | `Auth:PasswordReset:IpWindowMinutes` | `10` | No. Accepted: 1 to 1440; anything else stops startup | Window for the reset limit | |
 | `Auth:Applications:TokenIpLimit` | `60` | No. Less than 1 stops startup | `POST /api/auth/token` requests one IP may make per window, across all products | |
 | `Auth:Applications:TokenIpWindowMinutes` | `1` | No. Accepted: 1 to 1440; anything else stops startup | Window for the service-token limit | |
@@ -182,6 +182,20 @@ window must be at least 1; anything lower stops startup with, for example, `Auth
 | `Auth:TokenExchange:UserWindowMinutes` | `1` | No. Accepted: 1 to 1440; anything else stops startup | Window for the exchange limit | |
 | `Auth:EmailVerification:ResendIpLimit` | `10` | No. Less than 1 stops startup | Verification-resend requests one IP may make per window | |
 | `Auth:EmailVerification:ResendIpWindowMinutes` | `10` | No. Accepted: 1 to 1440; anything else stops startup | Window for the resend limit | |
+| `Auth:RateLimit:RefreshIpLimit` | `600` | No. Less than 1 stops startup | `POST /api/auth/refresh` calls one IP may make per window | |
+| `Auth:RateLimit:RefreshIpWindowMinutes` | `1` | No. Accepted: 1 to 1440; anything else stops startup | Window for `RefreshIpLimit` | |
+| `Auth:RateLimit:LogoutIpLimit` | `300` | No. Less than 1 stops startup | `POST /api/auth/logout` calls one IP may make per window | |
+| `Auth:RateLimit:LogoutIpWindowMinutes` | `1` | No. Accepted: 1 to 1440; anything else stops startup | Window for `LogoutIpLimit` | |
+| `Auth:RateLimit:VerifyEmailIpLimit` | `30` | No. Less than 1 stops startup | `POST /api/auth/email/verify` calls one IP may make per window | |
+| `Auth:RateLimit:VerifyEmailIpWindowMinutes` | `1` | No. Accepted: 1 to 1440; anything else stops startup | Window for `VerifyEmailIpLimit` | |
+| `Auth:RateLimit:AcceptInvitationIpLimit` | `30` | No. Less than 1 stops startup | `POST /api/auth/invitations/accept` calls one IP may make per window | |
+| `Auth:RateLimit:AcceptInvitationIpWindowMinutes` | `1` | No. Accepted: 1 to 1440; anything else stops startup | Window for `AcceptInvitationIpLimit` | |
+| `Auth:RateLimit:CreateTenantUserLimit` | `10` | No. Less than 1 stops startup | Organisations one person may create per window | |
+| `Auth:RateLimit:CreateTenantUserWindowMinutes` | `60` | No. Accepted: 1 to 1440; anything else stops startup | Window for `CreateTenantUserLimit` | |
+| `Auth:RateLimit:InviteUserLimit` | `100` | No. Less than 1 stops startup | Invitations one person may send per window | |
+| `Auth:RateLimit:InviteUserWindowMinutes` | `10` | No. Accepted: 1 to 1440; anything else stops startup | Window for `InviteUserLimit` | |
+| `Auth:RateLimit:ApiKeyValidationProductLimit` | `6000` | No. Less than 1 stops startup | API key validations one product may make per window | |
+| `Auth:RateLimit:ApiKeyValidationProductWindowMinutes` | `1` | No. Accepted: 1 to 1440; anything else stops startup | Window for `ApiKeyValidationProductLimit` | |
 
 ---
 
@@ -210,7 +224,7 @@ Bound to `Auth:Audit` (`AuditOptions`).
 
 | Setting (colon / environment) | Default | Required | What it controls and what changes if it differs | Danger |
 |---|---|---|---|---|
-| `Auth:Audit:RetentionDays` / `Auth__Audit__RetentionDays` | `365` | No | Entries older than this are deleted by the retention job | Lowering it deletes history at the next run; no undo. The only deletion the database allows |
+| `Auth:Audit:RetentionDays` / `Auth__Audit__RetentionDays` | `365` | No | Entries older than this are deleted by the retention job. Below 30 stops startup: `Auth:Audit:RetentionDays is 29, which must be at least 30.` | Lowering it deletes history at the next run; no undo. The only deletion the database allows |
 | `Auth:Audit:RetentionEnabled` | `true` | No | `false`: the worker logs `The audit retention worker is disabled; old entries will not be deleted automatically.` and exits | Disables all automatic deletion; the table grows. The tests set it `false` |
 | `Auth:Audit:RetentionCheckSeconds` | `86400` | No | How often the job runs (minimum 1); it also runs once at startup | |
 

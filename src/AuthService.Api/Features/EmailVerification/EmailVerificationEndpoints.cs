@@ -7,11 +7,13 @@ public static class EmailVerificationEndpoints
 {
     public const string VerifyRoute = "/api/auth/email/verify";
     public const string ResendRoute = "/api/auth/email/verify/resend";
+    public const string VerifyRateLimitPolicy = "email-verification";
+
     public const string ResendRateLimitPolicy = "email-verification-resend";
 
     public static IEndpointRouteBuilder MapEmailVerification(this IEndpointRouteBuilder app)
     {
-        app.MapPost(VerifyRoute, VerifyAsync).AllowAnonymous();
+        app.MapPost(VerifyRoute, VerifyAsync).AllowAnonymous().RequireSharedRateLimit(VerifyRateLimitPolicy);
         app.MapPost(ResendRoute, ResendAsync).AllowAnonymous().RequireSharedRateLimit(ResendRateLimitPolicy);
         return app;
     }

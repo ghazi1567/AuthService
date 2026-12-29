@@ -21,6 +21,44 @@ public sealed class RateLimitOptions
     /// <summary>How often counters whose windows are over are removed.</summary>
     public int CleanupSeconds { get; set; } = 60;
 
+    // The limits below are for the endpoints that have no feature options of their own (SEC-04). They are set above what the web console
+    // or a product normally does. A deployment that has not listed its proxy counts every visitor as one address.
+
+    /// <summary>Token refreshes one address may make per window.</summary>
+    public int RefreshIpLimit { get; set; } = 600;
+
+    public int RefreshIpWindowMinutes { get; set; } = 1;
+
+    /// <summary>Logouts one address may make per window.</summary>
+    public int LogoutIpLimit { get; set; } = 300;
+
+    public int LogoutIpWindowMinutes { get; set; } = 1;
+
+    /// <summary>Email verification links one address may use per window.</summary>
+    public int VerifyEmailIpLimit { get; set; } = 30;
+
+    public int VerifyEmailIpWindowMinutes { get; set; } = 1;
+
+    /// <summary>Invitation acceptances one address may try per window.</summary>
+    public int AcceptInvitationIpLimit { get; set; } = 30;
+
+    public int AcceptInvitationIpWindowMinutes { get; set; } = 1;
+
+    /// <summary>Organisations one person may create per window.</summary>
+    public int CreateTenantUserLimit { get; set; } = 10;
+
+    public int CreateTenantUserWindowMinutes { get; set; } = 60;
+
+    /// <summary>Invitations one person may send per window.</summary>
+    public int InviteUserLimit { get; set; } = 100;
+
+    public int InviteUserWindowMinutes { get; set; } = 10;
+
+    /// <summary>API keys one product may have validated per window.</summary>
+    public int ApiKeyValidationProductLimit { get; set; } = 6000;
+
+    public int ApiKeyValidationProductWindowMinutes { get; set; } = 1;
+
     public bool UsesPostgres => string.Equals(Store, Postgres, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Reasons the settings are unusable, so a typo stops the deployment instead of quietly using the wrong store.</summary>

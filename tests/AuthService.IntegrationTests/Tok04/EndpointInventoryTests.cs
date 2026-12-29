@@ -1,4 +1,5 @@
 using AuthService.Api.Features.BuiltIn;
+using AuthService.Api.RateLimiting;
 using AuthService.Api.Tokens;
 using AuthService.IntegrationTests.Infrastructure;
 using Microsoft.AspNetCore.Authorization;
@@ -34,6 +35,15 @@ public sealed class EndpointInventoryTests(PostgresContainerFixture postgres) : 
         "POST /api/auth/refresh",
         "POST /api/auth/signup",
         "POST /api/auth/token",
+    ];
+
+    /// <summary>
+    /// The only anonymous POST endpoints with no rate limit (SEC-04). Adding one means adding a line here, in review. Signup is
+    /// AUTH-290's to limit.
+    /// </summary>
+    private static readonly string[] UnlimitedAnonymousPosts =
+    [
+        "POST /api/auth/signup",
     ];
 
     private enum Kind
@@ -108,6 +118,20 @@ public sealed class EndpointInventoryTests(PostgresContainerFixture postgres) : 
             .Select(entry => $"{entry.Name} is {entry.Kind}").ShouldBeEmpty("everything under /admin needs a platform admin");
     }
 
+    [Fact]
+    public async Task SEC04_EveryAnonymousPostHasARateLimitOrIsOnTheReviewedExceptionList()
+    {
+        var inventory = await InventoryAsync();
+
+        var unlimited = inventory
+            .Where(entry => entry.Kind == Kind.Anonymous && entry.Methods.Contains("POST") && !entry.Limited)
+            .Select(entry => entry.Name)
+            .Order(StringComparer.Ordinal)
+            .ToList();
+
+        unlimited.ShouldBe(UnlimitedAnonymousPosts.Order(StringComparer.Ordinal).ToList());
+    }
+
     private static bool IsTenantScoped(string pattern) =>
         pattern.StartsWith("/api/auth/tenants/me", StringComparison.Ordinal)
         || pattern == "/api/auth/tenant/me"
@@ -125,7 +149,8 @@ public sealed class EndpointInventoryTests(PostgresContainerFixture postgres) : 
             var pattern = endpoint.RoutePattern.RawText!;
             var methods = endpoint.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods.ToArray() ?? ["*"];
             var name = $"{string.Join(",", methods)} {pattern}";
-            entries.Add(new Entry(name, pattern, methods, Classify(endpoint)));
+            var limited = endpoint.Metadata.GetMetadata<SharedRateLimitMetadata>() is not null;
+            entries.Add(new Entry(name, pattern, methods, Classify(endpoint), limited));
         }
 
         entries.ShouldNotBeEmpty();
@@ -168,5 +193,5 @@ public sealed class EndpointInventoryTests(PostgresContainerFixture postgres) : 
         return requiresBuiltInAudience ? Kind.TenantContext : Kind.Unprotected;
     }
 
-    private sealed record Entry(string Name, string Pattern, string[] Methods, Kind Kind);
+    private sealed record Entry(string Name, string Pattern, string[] Methods, Kind Kind, bool Limited);
 }

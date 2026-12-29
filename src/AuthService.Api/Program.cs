@@ -206,7 +206,8 @@ if (app.Services.GetRequiredService<IOptions<RateLimitOptions>>().Value.Problems
     throw new InvalidOperationException(string.Join(" ", rateLimitProblems));
 }
 
-// A lockout setting below 1 stops the deployment instead of locking on the first wrong password, or not locking at all.
+// A lockout setting below 1 or above its maximum stops the deployment instead of locking on the first wrong password, not locking at
+// all, or locking for practically ever.
 if (app.Services.GetRequiredService<IOptions<LoginProtectionOptions>>().Value.Problems().ToList() is { Count: > 0 } lockoutProblems)
 {
     throw new InvalidOperationException(string.Join(" ", lockoutProblems));
@@ -216,6 +217,12 @@ if (app.Services.GetRequiredService<IOptions<LoginProtectionOptions>>().Value.Pr
 if (app.Services.GetRequiredService<IOptions<IdentityTokenOptions>>().Value.Problems().ToList() is { Count: > 0 } tokenProblems)
 {
     throw new InvalidOperationException(string.Join(" ", tokenProblems));
+}
+
+// An audit retention shorter than the database will delete stops the deployment instead of quietly keeping entries longer.
+if (app.Services.GetRequiredService<IOptions<AuditOptions>>().Value.Problems().ToList() is { Count: > 0 } auditProblems)
+{
+    throw new InvalidOperationException(string.Join(" ", auditProblems));
 }
 
 // Outside the exception handler, so a request that ends in an error is counted with its 500.
