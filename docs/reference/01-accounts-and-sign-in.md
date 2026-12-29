@@ -418,8 +418,8 @@ Background workers: `RateLimitCleanupWorker` deletes counters whose window ended
 
 | Setting | Default | Defined in | What changes if it differs |
 |---|---|---|---|
-| `Auth:LoginProtection:MaxFailedAttempts` (`Auth__LoginProtection__MaxFailedAttempts`) | 5 | `src/AuthService.Api/Features/Login/LoginProtectionOptions.cs` | Wrong passwords in a row before a lock. Less than 1 stops startup. |
-| `Auth:LoginProtection:LockoutMinutes` (`Auth__LoginProtection__LockoutMinutes`) | 15 | `LoginProtectionOptions` | Lock length. Less than 1 stops startup. |
+| `Auth:LoginProtection:MaxFailedAttempts` (`Auth__LoginProtection__MaxFailedAttempts`) | 5 | `src/AuthService.Api/Features/Login/LoginProtectionOptions.cs` | Wrong passwords in a row before a lock. Accepted: 1 to 100; anything else stops startup. |
+| `Auth:LoginProtection:LockoutMinutes` (`Auth__LoginProtection__LockoutMinutes`) | 15 | `LoginProtectionOptions` | Lock length. Accepted: 1 to 1440 minutes; anything else stops startup. |
 | `Auth:LoginProtection:IpLimit` (`Auth__LoginProtection__IpLimit`) | 20 | `LoginProtectionOptions` | Login requests per IP per window. |
 | `Auth:LoginProtection:IpWindowMinutes` (`Auth__LoginProtection__IpWindowMinutes`) | 1 | `LoginProtectionOptions` | Window length. |
 | `Auth:RateLimit:Store` (`Auth__RateLimit__Store`) | `Postgres` | `RateLimitOptions` | `Memory` makes counts per process: with N instances the effective limit is N times higher and a restart clears it. Any other value stops startup. |

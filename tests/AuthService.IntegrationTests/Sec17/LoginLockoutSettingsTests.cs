@@ -27,6 +27,35 @@ public sealed class LoginLockoutSettingsTests(PostgresContainerFixture postgres)
         string.Join(" | ", messages).ShouldContain($"{key} is {value}, which must be at least 1.");
     }
 
+    [Theory]
+    [InlineData("Auth:LoginProtection:MaxFailedAttempts", "101", 100)]
+    [InlineData("Auth:LoginProtection:MaxFailedAttempts", "2147483647", 100)]
+    [InlineData("Auth:LoginProtection:LockoutMinutes", "1441", 1440)]
+    [InlineData("Auth:LoginProtection:LockoutMinutes", "2147483647", 1440)]
+    public async Task SEC30_ALockoutSettingAboveItsMaximumStopsTheServiceAndNamesTheSetting(string key, string value, int maximum)
+    {
+        var failure = await Should.ThrowAsync<Exception>(() => AuthApiHarness.CreateAsync(
+            Postgres, TestContext.Current.CancellationToken, new HarnessOptions { Settings = new() { [key] = value } }));
+
+        var messages = new List<string>();
+        for (var inner = failure; inner is not null; inner = inner.InnerException)
+        {
+            messages.Add(inner.Message);
+        }
+
+        string.Join(" | ", messages).ShouldContain($"{key} is {value}, which must be at most {maximum}.");
+    }
+
+    [Fact]
+    public async Task SEC30_TheMaximumsThemselvesStart()
+    {
+        await using var largest = await AuthApiHarness.CreateAsync(Postgres, TestContext.Current.CancellationToken, new HarnessOptions
+        {
+            Settings = new() { ["Auth:LoginProtection:MaxFailedAttempts"] = "100", ["Auth:LoginProtection:LockoutMinutes"] = "1440" },
+        });
+        (await largest.Client.GetAsync("/health/live", TestContext.Current.CancellationToken)).EnsureSuccessStatusCode();
+    }
+
     [Fact]
     public async Task SEC17_TheDefaultsAndValuesOfOneStart()
     {

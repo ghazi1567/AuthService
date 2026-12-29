@@ -58,7 +58,7 @@ Rules that matter:
 - **Startup checks.** The API stops at startup, with an exception that names the setting, for: a missing connection string, a missing or
   malformed key-encryption key (outside Development and Testing), a missing or unsupported email provider, an incomplete Brevo setup, a bad
   `Auth:Proxy`, `Observability:AllowedNetworks` or `Auth:RateLimit` value, a rate limit or window below 1, a rate-limit window or cleanup
-  interval above its maximum, or `Auth:LoginProtection:MaxFailedAttempts` or `LockoutMinutes` below 1. The web console stops for a missing or malformed
+  interval above its maximum, or `Auth:LoginProtection:MaxFailedAttempts` or `LockoutMinutes` outside its accepted range. The web console stops for a missing or malformed
   `AuthService:Api:BaseUrl`, a bad `AuthService:Proxy`, or a bad `AuthService:Session` value. Most other numeric settings are **not validated**, so
   a nonsense value (zero, negative) is accepted silently.
 
@@ -112,8 +112,8 @@ Fixed, not settings: the algorithm (ES256 only), the clock skew accepted when va
 
 | Setting (colon / environment) | Default | Required | What it controls and what changes if it differs | Danger |
 |---|---|---|---|---|
-| `Auth:LoginProtection:MaxFailedAttempts` / `Auth__LoginProtection__MaxFailedAttempts` | `5` | No. Less than 1 stops startup | Wrong passwords in a row after which the account is locked | A very high value removes the lockout; `1` locks on the first typo |
-| `Auth:LoginProtection:LockoutMinutes` | `15` | No. Less than 1 stops startup | How long a locked account stays locked | A very short value barely slows guessing |
+| `Auth:LoginProtection:MaxFailedAttempts` / `Auth__LoginProtection__MaxFailedAttempts` | `5` | No. Accepted: 1 to 100; anything else stops startup | Wrong passwords in a row after which the account is locked | A high value weakens the lockout; `1` locks on the first typo |
+| `Auth:LoginProtection:LockoutMinutes` | `15` | No. Accepted: 1 to 1440 (one day); anything else stops startup | How long a locked account stays locked | A very short value barely slows guessing; a long one keeps out a person whose email address someone else is guessing at |
 | `Auth:PasswordReset:TokenMinutes` | `60` | No | How long a reset link works. The email states this value ("30 minutes", "1 hour", "2 days": the largest unit that divides it exactly) | Longer means a leaked link works longer |
 | `Auth:PasswordReset:RequestCooldownSeconds` | `60` | No | An account sent a reset link less than this long ago is not sent another | `0` allows email flooding of the address owner |
 | `Auth:EmailVerification:TokenHours` | `24` | No | How long a verification link works. The email states this value | |

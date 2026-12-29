@@ -5,6 +5,12 @@ public sealed class LoginProtectionOptions
 {
     public const string SectionName = "Auth:LoginProtection";
 
+    /// <summary>More attempts than this in effect turns the lockout off (SEC-30).</summary>
+    public const int MaxMaxFailedAttempts = 100;
+
+    /// <summary>A longer lock than one day is practically permanent, and anyone who knows an email address can cause it (SEC-30).</summary>
+    public const int MaxLockoutMinutes = 1440;
+
     /// <summary>Wrong passwords in a row after which the account is locked. 5 (TEN-12).</summary>
     public int MaxFailedAttempts { get; set; } = 5;
 
@@ -27,9 +33,19 @@ public sealed class LoginProtectionOptions
             yield return $"{SectionName}:{nameof(MaxFailedAttempts)} is {MaxFailedAttempts}, which must be at least 1.";
         }
 
+        if (MaxFailedAttempts > MaxMaxFailedAttempts)
+        {
+            yield return $"{SectionName}:{nameof(MaxFailedAttempts)} is {MaxFailedAttempts}, which must be at most {MaxMaxFailedAttempts}.";
+        }
+
         if (LockoutMinutes < 1)
         {
             yield return $"{SectionName}:{nameof(LockoutMinutes)} is {LockoutMinutes}, which must be at least 1.";
+        }
+
+        if (LockoutMinutes > MaxLockoutMinutes)
+        {
+            yield return $"{SectionName}:{nameof(LockoutMinutes)} is {LockoutMinutes}, which must be at most {MaxLockoutMinutes}.";
         }
     }
 }
