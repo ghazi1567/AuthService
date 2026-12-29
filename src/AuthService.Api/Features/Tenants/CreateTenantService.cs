@@ -30,10 +30,7 @@ public sealed class CreateTenantService(AuthDbContext db, AuditLog audit, TimePr
 
         // Without this, a person whose access was removed could give themselves a fresh Active membership with a token
         // issued before they were disabled, and so undo the disabling.
-        var statuses = await db.TenantMemberships
-            .Where(membership => membership.UserId == userId)
-            .Select(membership => membership.Status)
-            .ToListAsync(cancellationToken);
+        var statuses = await db.ListAcceptedStatusesAsync(userId, cancellationToken);
         if (AccountAccess.IsDisabled(statuses))
         {
             return new CreateTenantResult.AccountDisabled();

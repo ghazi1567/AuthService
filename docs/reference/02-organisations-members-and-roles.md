@@ -42,9 +42,10 @@ Rules:
 - **Tenant, Owner role and membership are created in one transaction** (`TenantProvisioning.AddTenantWithOwner`), the same code signup
   uses, so the two paths cannot create tenants differently. A failure part-way leaves nothing behind (test
   `AUTH_TC34_FailureAfterTheTenantRowIsCreatedRollsEverythingBack`).
-- **A person whose every membership is Disabled cannot create an organisation** (`403` `account_disabled`). Without this, a token
+- **A person whose every accepted membership is Disabled cannot create an organisation** (`403` `account_disabled`). Without this, a token
   issued before the person was disabled could be used to give them a fresh Active membership. `AccountAccess.IsDisabled` is true only
-  when the person has at least one membership and all are Disabled. An Invited-only person is not "disabled".
+  when the person has at least one accepted membership and all accepted ones are Disabled. An invitation nobody accepted, `Invited` or
+  `Disabled`, is not counted (SEC-34).
 - **Names are not unique** and there is no cap on how many organisations one person can own. Creating them is limited to 10 an hour per
   person (`Auth:RateLimit:CreateTenantUserLimit`, policy `create-tenant`, SEC-04).
 - **Reading the profile (TEN-05).** `GET /api/auth/tenant/me` returns `{id, name, status, createdAt}` for the tenant in the token's
@@ -90,7 +91,7 @@ Flow of `POST /api/auth/tenants`:
 2. `CreateTenantAsync` trims `TenantName`; empty gives a `400` validation problem (field `TenantName`, "Tenant name is required."),
    over 200 characters gives "Tenant name must be at most 200 characters."
 3. `CreateTenantService.CreateAsync` checks the user still exists (otherwise `401` `unauthorized`), loads the user's membership
-   statuses and refuses with `AccountDisabled` if `AccountAccess.IsDisabled`.
+   statuses of the accepted memberships and refuses with `AccountDisabled` if `AccountAccess.IsDisabled`.
 4. `db.AddTenantWithOwner` adds four rows in memory: `Tenant` (Active), `TenantMembership` (Active), `Role` (name `Owner`,
    `IsBuiltIn = true`), `MembershipRole` (links them). Ids are `Guid.CreateVersion7()`.
 5. `audit.Record(AuditActions.TenantCreated, AuditActor.User(userId), tenantId)` and one `SaveChangesAsync` commit everything.
@@ -129,7 +130,7 @@ What the caller sees:
 | Product token or service token on `POST /api/auth/tenants` | `403`, empty body (default authorization failure) |
 | Blank or over-long `tenantName` | `400` validation problem, field `TenantName` |
 | Token valid but the user row is gone | `401` `unauthorized` |
-| Every membership Disabled | `403` `account_disabled` |
+| Every accepted membership Disabled | `403` `account_disabled` |
 | `GET /api/auth/tenant/me` with an identity token, a product token for another product, or a service token | `403`, empty body |
 | `GET /api/auth/tenant/me` and the tenant row is missing | `404` `tenant_not_found` (cannot normally happen, memberships have a restricted foreign key) |
 
@@ -152,7 +153,7 @@ Likely causes and how to confirm:
 | Symptom | Cause | Confirm |
 |---|---|---|
 | `403` `tenant_suspended` on exchange, or `401` `tenant_suspended` on a tenant-admin call | `tenants.status = 'Suspended'` | `SELECT id, name, status FROM tenants WHERE id = '<tenant>';` and the audit log: `auth.tenant.suspended` (detail = the reason code) |
-| Person cannot create an organisation, `account_disabled` | All their memberships Disabled | `SELECT tenant_id, status FROM tenant_memberships WHERE user_id = '<user>';` |
+| Person cannot create an organisation, `account_disabled` | All their accepted memberships Disabled | `SELECT tenant_id, status FROM tenant_memberships WHERE user_id = '<user>';` |
 | New organisation has no Owner role | Not possible through the code path (one transaction). Suspect manual SQL. | `SELECT id, name, is_built_in FROM roles WHERE tenant_id = '<tenant>';` |
 | `500` on create | Database down, or a migration missing | Readiness endpoint, `__EFMigrationsHistory` (migrations are applied explicitly, never on startup) |
 
@@ -217,8 +218,10 @@ Rules:
   the caller to be an Active Owner (`403` `owner_role_restricted`). Disabling an *Active* Owner also needs another Active Owner (`409`
   `last_owner`). Disabled and Invited Owners do not count as Owners for this.
 - **A disabled member cannot get a token for this tenant**: the next exchange is refused. Tokens already issued run until they expire.
-- **Person-level effect:** a person all of whose memberships are Disabled counts as a disabled account (`AccountAccess.IsDisabled`)
-  and cannot log in or refresh a session (part 1).
+- **Person-level effect:** a person all of whose accepted memberships are Disabled counts as a disabled account
+  (`AccountAccess.IsDisabled`) and cannot log in or refresh a session (part 1). Never-accepted invitations are not counted (SEC-34), so
+  disabling one does not block the person. A person who is disabled this way cannot sign in, so they also cannot accept a pending
+  invitation from another organisation: an existing account has to be logged in to accept.
 
 The list (`GET /api/auth/tenants/me/members`) returns, per person, `{membershipId, email, displayName, status, roles[{id,name}],
 applications[{applicationId, applicationKey}], createdAt}`, ordered by email then membership id. Invited and Disabled people are
@@ -1107,7 +1110,7 @@ WHERE x.tenant_id = '<tenant>' AND x.application_id = '<application>' ORDER BY u
 | Suspended organisation cannot open its console | `tenants.status = 'Suspended'`, exchange returns `tenant_suspended` | `TokenExchangeService`, `ActiveTenantHandler`; `tenants` | `SELECT status FROM tenants`; the audit log for who and why; reactivate in the platform console (Organisations) |
 | Delete role fails `role_in_use` | Someone (even a disabled member) still holds it | `ManageRolesService.DeleteAsync`; `membership_roles` | Roles query `holders` column |
 | Cannot rename or delete the Owner role | By design | `ManageRolesService` (`OwnerRoleImmutable`) | None; create a custom role instead |
-| Creating an organisation returns `account_disabled` | Every membership of the person is Disabled | `CreateTenantService`; `AccountAccess.IsDisabled` | `tenant_memberships` for the user |
+| Creating an organisation returns `account_disabled` | Every accepted membership of the person is Disabled | `CreateTenantService`; `AccountAccess.IsDisabled` | `tenant_memberships` for the user |
 | Resend returns 429 `resend_too_soon` | Within `Auth:Invitations:ResendCooldownSeconds` of the last send | `ManageInvitationsService.ResendAsync` | `Retry-After` header; `invitations.last_sent_at` |
 | Every tenant admin call returns 401 | Token invalid: signature/issuer/expiry, signing keys, clock | `IdentityAuthentication`; `Auth:Tokens:Issuer`; JWKS | Token `exp`, `iss`; server clock; the tokens part of this reference |
 
