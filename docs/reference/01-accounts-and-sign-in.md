@@ -295,11 +295,11 @@ Flow (`LoginService.LoginAsync`):
 2. Look up the user by `email`. If there is no user, or `password_hash` is null: run `VerifyHashedPassword` against `DummyHash`, record `auth.login.failed` with detail `unknown_account` (actor `Anonymous`, the email is not recorded) and return `InvalidCredentials`.
 3. If `locked_until > now`: run the dummy hash check, record `auth.login.failed` with detail `account_locked` and return `InvalidCredentials`. The attempt is not counted.
 4. Verify the password with `IPasswordHasher<User>`. On failure call `RegisterFailureAsync` (section 4) and return `InvalidCredentials`.
-5. On success, if `failed_login_count > 0` or `locked_until` is set, reset them to 0 and null with one `UPDATE`.
-6. Load memberships with `db.ListMembershipsAsync` (`src/AuthService.Api/Features/Accounts/MembershipSummary.cs`: all statuses, ordered by tenant name then id).
-7. If `AccountAccess.IsDisabled(...)`: audit `auth.login.failed` detail `account_disabled`, return `AccountDisabled` (403).
-8. If `email_verified_at` is null: audit `auth.login.failed` detail `email_not_verified`, return `EmailNotVerified` (403).
-9. Begin a transaction, lock the user row (`LockUserAsync`, see [Refresh tokens](#refresh-tokens)) and read `password_hash` again. If it is no longer the one checked in step 4, the password was reset in the meantime: record `auth.login.failed` detail `password_changed`, commit and return `InvalidCredentials`. The attempt is not counted towards a lock.
+5. On success, begin a transaction, lock the user row (`LockUserAsync`, see [Refresh tokens](#refresh-tokens)) and read `password_hash`, `failed_login_count` and `locked_until` again. The steps below run under that lock and each one commits.
+6. If `locked_until > now`, wrong passwords locked the account while this one was being checked (SEC-18): record `auth.login.failed` detail `account_locked` and return `InvalidCredentials`. The lock stays.
+7. If `password_hash` is no longer the one checked in step 4, the password was reset in the meantime: record `auth.login.failed` detail `password_changed` and return `InvalidCredentials`. The attempt is not counted towards a lock.
+8. If `failed_login_count > 0` or `locked_until` is set, reset them to 0 and null with one `UPDATE`.
+9. Load memberships with `db.ListMembershipsAsync` (`src/AuthService.Api/Features/Accounts/MembershipSummary.cs`: all statuses, ordered by tenant name then id). If `AccountAccess.IsDisabled(...)`: audit `auth.login.failed` detail `account_disabled`, return `AccountDisabled` (403). If `email_verified_at` is null: audit `auth.login.failed` detail `email_not_verified`, return `EmailNotVerified` (403).
 10. `IdentityTokenService.CreateAccessToken(user.Id, now)` and `CreateRefreshToken(user.Id, now)` (new family). Add the refresh token row, record `auth.login.succeeded`, `SaveChangesAsync`, commit.
 
 Data:
@@ -386,7 +386,7 @@ Rules:
 
 - **Per account.** Each wrong password for a real account adds one to `users.failed_login_count`. The fifth in a row locks the account (`MaxFailedAttempts` 5) for 15 minutes (`LockoutMinutes`), sets `locked_until`, and resets the count to 0.
 - A locked account is refused with the same 401 `invalid_credentials`, even with the right password. Attempts during a lock are not counted and do not extend it.
-- A right password clears the count and any lock (including one that has run out).
+- A right password clears the count and any lock (including one that has run out). A lock set while that password was being checked is not cleared: the attempt is refused (SEC-18).
 - A password reset clears the count and lock (section 8).
 - Wrong passwords for an unknown email are not counted anywhere.
 - The lock is per account, not per address: other accounts are unaffected (`TEN12_TheLockoutIsPerAccount`).

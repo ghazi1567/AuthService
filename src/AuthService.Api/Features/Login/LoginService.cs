@@ -72,8 +72,34 @@ public sealed class LoginService(
             return new LoginResult.InvalidCredentials();
         }
 
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.LockUserAsync(user.Id, cancellationToken);
+
+        // The account and the password were checked before the lock was taken, so both are read again under it.
+        var current = await db.Users.AsNoTracking()
+            .Where(candidate => candidate.Id == user.Id)
+            .Select(candidate => new { candidate.PasswordHash, candidate.FailedLoginCount, candidate.LockedUntil })
+            .SingleAsync(cancellationToken);
+
+        // Wrong passwords sent alongside this one may have locked the account meanwhile (SEC-18). Then this attempt is refused like
+        // any other during a lock, and the lock stays.
+        if (current.LockedUntil is { } lockedMeanwhile && lockedMeanwhile > now)
+        {
+            await RecordFailureAsync(AuditActor.User(user.Id), "account_locked", cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return new LoginResult.InvalidCredentials();
+        }
+
+        // If the password has been reset since, the one entered is now an old one.
+        if (!string.Equals(current.PasswordHash, user.PasswordHash, StringComparison.Ordinal))
+        {
+            await RecordFailureAsync(AuditActor.User(user.Id), "password_changed", cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return new LoginResult.InvalidCredentials();
+        }
+
         // A right password ends the run of failures (and any lock that has run out).
-        if (user.FailedLoginCount > 0 || user.LockedUntil is not null)
+        if (current.FailedLoginCount > 0 || current.LockedUntil is not null)
         {
             await db.Users
                 .Where(candidate => candidate.Id == user.Id)
@@ -90,28 +116,15 @@ public sealed class LoginService(
         if (AccountAccess.IsDisabled(memberships.ConvertAll(membership => membership.Status)))
         {
             await RecordFailureAsync(AuditActor.User(user.Id), "account_disabled", cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
             return new LoginResult.AccountDisabled();
         }
 
         if (user.EmailVerifiedAt is null)
         {
             await RecordFailureAsync(AuditActor.User(user.Id), "email_not_verified", cancellationToken);
-            return new LoginResult.EmailNotVerified();
-        }
-
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        await db.LockUserAsync(user.Id, cancellationToken);
-
-        // The password was checked before the lock was taken. If it has been reset since, the one entered is now an old one.
-        var currentHash = await db.Users.AsNoTracking()
-            .Where(candidate => candidate.Id == user.Id)
-            .Select(candidate => candidate.PasswordHash)
-            .SingleAsync(cancellationToken);
-        if (!string.Equals(currentHash, user.PasswordHash, StringComparison.Ordinal))
-        {
-            await RecordFailureAsync(AuditActor.User(user.Id), "password_changed", cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-            return new LoginResult.InvalidCredentials();
+            return new LoginResult.EmailNotVerified();
         }
 
         var accessToken = tokens.CreateAccessToken(user.Id, now);
