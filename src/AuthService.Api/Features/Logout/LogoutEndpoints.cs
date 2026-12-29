@@ -1,12 +1,16 @@
+using AuthService.Api.RateLimiting;
+
 namespace AuthService.Api.Features.Logout;
 
 public static class LogoutEndpoints
 {
     public const string Route = "/api/auth/logout";
 
+    public const string RateLimitPolicy = "logout";
+
     public static IEndpointRouteBuilder MapLogout(this IEndpointRouteBuilder app)
     {
-        app.MapPost(Route, LogoutAsync).AllowAnonymous();
+        app.MapPost(Route, LogoutAsync).AllowAnonymous().RequireSharedRateLimit(RateLimitPolicy);
         return app;
     }
 

@@ -487,7 +487,7 @@ Rules:
 | `GET /api/auth/apikeys/{keyId}` | `apikeys.read` at `ReadOnly` | `GetAsync` | `ApiKeyService.GetAsync` | One key, masked; 404 if not in this tenant |
 | `DELETE /api/auth/apikeys/{keyId}` | `apikeys.manage` at `Full` | `RevokeAsync` | `ApiKeyService.RevokeAsync` | Revokes; 204; again is a no-op |
 | `POST /api/auth/apikeys/{keyId}/rotate` | `apikeys.manage` at `Full` | `RotateAsync` | `ApiKeyService.RotateAsync` | New key with same scope; 201 `{ key, rawKey, previousKeyExpiresAt }` |
-| `POST /api/auth/apikeys/validate` | a product's **service token** (policy `ServiceToken`) | `ValidateAsync` | `ApiKeyValidationService.ValidateAsync` | Says what a presented key is |
+| `POST /api/auth/apikeys/validate` | a product's **service token** (policy `ServiceToken`) | `ValidateAsync` | `ApiKeyValidationService.ValidateAsync` | Says what a presented key is. Shared rate limit policy `api-key-validation` |
 
 Create flow (`ApiKeyService.CreateAsync`):
 
@@ -607,7 +607,8 @@ Edge cases and half-states:
 - **Observation:** a key with **no product** passes `ApiKeyValidationService` for **any** calling product (it only fails if a permission
   is asked for). It carries the tenant id and no scope. Whether a product should accept such a key at all is the product's decision. The
   tests only assert that it "identifies the tenant but grants nothing" (`KEY01_AKeyForNoProductIdentifiesTheTenantButGrantsNothing`).
-- **Observation:** `POST /api/auth/apikeys/validate` has no rate limit of its own; it is protected only by needing a service token (whose
+- `POST /api/auth/apikeys/validate` is limited per product to 6000 calls a minute (`Auth:RateLimit:ApiKeyValidationProductLimit`, SEC-04).
+  A caller without a valid service token is counted by address, so it cannot use up a product's budget. It also needs a service token (whose
   issue is limited to 60 per IP per minute by default: `Auth:Applications:TokenIpLimit`). Each call is a database read plus one hash.
 - **Unknown:** whether products cache validation results, and for how long. Nothing in the repository defines it (the response is
   `no-store`). If a product caches, a revoked key keeps working there for that long.
@@ -1002,7 +1003,7 @@ None. The tests need Docker for Testcontainers (see the root `README.md`, "Runni
    Review whether that bound is acceptable for sensitive products and whether `ProductTokenMinutes` should be lower.
 5. **Tenant isolation depends on hand-written tenant conditions.** There is no query filter or row-level security, so a new query that
    omits `tenant_id` is a leak. Review every new tenant-scoped endpoint against `Tok04`, and keep the inventory test's prefix list current.
-6. **API key validation surface.** A key with no product validates for any product; `/apikeys/validate` has no own rate limit; products
+6. **API key validation surface.** A key with no product validates for any product; products
    may cache results with no defined bound. Review the product guidance for these.
 
 ## Unknowns and assumptions to confirm

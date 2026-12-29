@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using AuthService.Api.Common;
 using AuthService.Api.Features.BuiltIn;
+using AuthService.Api.RateLimiting;
 using AuthService.Api.Tokens;
 using AuthService.Infrastructure.Persistence.Entities;
 
@@ -11,6 +12,8 @@ public static class ApiKeyEndpoints
     public const string Route = "/api/auth/apikeys";
 
     public const string ValidateRoute = "/api/auth/apikeys/validate";
+
+    public const string ValidateRateLimitPolicy = "api-key-validation";
 
     public static string KeyRouteFor(Guid keyId) => $"{Route}/{keyId}";
 
@@ -26,7 +29,7 @@ public static class ApiKeyEndpoints
         app.MapPost($"{Route}/{{keyId:guid}}/rotate", RotateAsync).RequireTenantPermission(PermissionKeys.ApiKeysManage, AccessLevel.Full);
 
         // A product asks what a presented key is, with its service token.
-        app.MapPost(ValidateRoute, ValidateAsync).RequireAuthorization(IdentityAuthentication.ServicePolicyName);
+        app.MapPost(ValidateRoute, ValidateAsync).RequireAuthorization(IdentityAuthentication.ServicePolicyName).RequireSharedRateLimit(ValidateRateLimitPolicy);
         return app;
     }
 

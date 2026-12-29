@@ -396,17 +396,25 @@ Rate limiting slows down guessing and email flooding on the few endpoints that c
 The counters are kept in the service's own PostgreSQL database, so every instance of the API shares them (decision
 `docs/decisions/0008-rate-limit-counters-in-postgresql.md`).
 
-#### The five policies
+#### The policies
 
 Resolved in `RateLimitPolicies.Resolve` (`src/AuthService.Api/RateLimiting/SharedRateLimit.cs`). Settings are read and checked once, at startup.
 
 | Policy name | Endpoints | Counted per | Limit and window (defaults) | Settings |
 |---|---|---|---|---|
 | `login` | `POST /api/auth/login` | client IP, across all accounts | 20 per 1 minute | `Auth:LoginProtection:IpLimit`, `IpWindowMinutes` |
-| `password-reset` | `POST /api/auth/password/forgot` and `POST /api/auth/password/reset` (one shared counter) | client IP | 10 per 10 minutes | `Auth:PasswordReset:IpLimit`, `IpWindowMinutes` |
+| `password-forgot` | `POST /api/auth/password/forgot` | client IP | 10 per 10 minutes | `Auth:PasswordReset:IpLimit`, `IpWindowMinutes` |
+| `password-reset` | `POST /api/auth/password/reset` | client IP | 10 per 10 minutes | `Auth:PasswordReset:IpLimit`, `IpWindowMinutes` |
 | `service-token` | `POST /api/auth/token` | client IP, across all products | 60 per 1 minute | `Auth:Applications:TokenIpLimit`, `TokenIpWindowMinutes` |
 | `token-exchange` | `POST /api/auth/token/exchange` | signed-in person (`user:<id>`); `ip:<address>` if no valid user | 30 per 1 minute | `Auth:TokenExchange:UserLimit`, `UserWindowMinutes` |
 | `email-verification-resend` | `POST /api/auth/email/verify/resend` | client IP | 10 per 10 minutes | `Auth:EmailVerification:ResendIpLimit`, `ResendIpWindowMinutes` |
+| `email-verification` | `POST /api/auth/email/verify` | client IP | 30 per 1 minute | `Auth:RateLimit:VerifyEmailIpLimit`, `VerifyEmailIpWindowMinutes` |
+| `refresh` | `POST /api/auth/refresh` | client IP | 600 per 1 minute | `Auth:RateLimit:RefreshIpLimit`, `RefreshIpWindowMinutes` |
+| `logout` | `POST /api/auth/logout` | client IP | 300 per 1 minute | `Auth:RateLimit:LogoutIpLimit`, `LogoutIpWindowMinutes` |
+| `accept-invitation` | `POST /api/auth/invitations/accept` | client IP | 30 per 1 minute | `Auth:RateLimit:AcceptInvitationIpLimit`, `AcceptInvitationIpWindowMinutes` |
+| `invite` | `POST /api/auth/tenants/me/invitations` | person with a tenant-admin token; otherwise `ip:<address>` | 100 per 10 minutes | `Auth:RateLimit:InviteUserLimit`, `InviteUserWindowMinutes` |
+| `create-tenant` | `POST /api/auth/tenants` | person with an identity token; otherwise `ip:<address>` | 10 per 60 minutes | `Auth:RateLimit:CreateTenantUserLimit`, `CreateTenantUserWindowMinutes` |
+| `api-key-validation` | `POST /api/auth/apikeys/validate` | product (`product:<id>`) with a valid service token; otherwise `ip:<address>` | 6000 per 1 minute | `Auth:RateLimit:ApiKeyValidationProductLimit`, `ApiKeyValidationProductWindowMinutes` |
 
 Other protections are **not** this limiter: the per-account lockout in `LoginService` (5 wrong passwords, 15 minutes), the per-account
 cooldowns for emails (60 s), and the invitation resend `429` `resend_too_soon`.
@@ -498,7 +506,9 @@ Likely causes:
 - **Fail closed** (decision 0008): a store outage must not turn into unlimited guessing. Cost: a database fault also stops these endpoints,
   which could not have worked anyway.
 - **Token exchange is per person, not per address**, so one looping client cannot starve everyone and shared addresses do not penalise people.
-- **Risk: `password-reset` is one shared counter for `forgot` and `reset`.** A user who requests several links can use up the budget needed to complete a reset.
+- **Every anonymous POST has a limit** except signup, which is AUTH-290's. `EndpointInventoryTests` fails if another appears (SEC-04).
+- **Refresh and logout limits are per address and high.** With no `Auth:Proxy`, the whole web console is one address; a caller there
+  could use up the logout budget, and a logout refused with 429 leaves that refresh token valid.
 - **IPv6 by /64, not by address** (SEC-02, AUTH-289): everyone in one /64 shares a budget, as people behind one IPv4 NAT address already do. That
   includes servers of different customers when a hosting provider puts them in one /64. Only IPv4-mapped addresses are turned back into IPv4:
   behind an edge that translates IPv4 clients to IPv6 another way (NAT64), those clients would share one counter, so don't use one.
@@ -848,11 +858,11 @@ Everything under `/api/auth/admin` is mapped through `AdminEndpoints.MapAdminGro
 | `GET /metrics` | Anonymous in policy terms, restricted by network filter |
 | `POST /api/auth/signup` | |
 | `POST /api/auth/login` | Rate-limited (`login`) |
-| `POST /api/auth/refresh`, `POST /api/auth/logout` | Authenticated by the refresh token in the body |
-| `POST /api/auth/email/verify` | |
+| `POST /api/auth/refresh`, `POST /api/auth/logout` | Authenticated by the refresh token in the body; rate-limited (`refresh`, `logout`) |
+| `POST /api/auth/email/verify` | Rate-limited (`email-verification`) |
 | `POST /api/auth/email/verify/resend` | Rate-limited (`email-verification-resend`) |
-| `POST /api/auth/password/forgot`, `POST /api/auth/password/reset` | Rate-limited (`password-reset`) |
-| `POST /api/auth/invitations/accept` | Reads an identity token itself if the invitee already has an account |
+| `POST /api/auth/password/forgot`, `POST /api/auth/password/reset` | Rate-limited (`password-forgot`, `password-reset`) |
+| `POST /api/auth/invitations/accept` | Reads an identity token itself if the invitee already has an account; rate-limited (`accept-invitation`) |
 | `POST /api/auth/token` | Product client-credentials login; rate-limited (`service-token`) |
 
 **Identity token** (`IdentityToken`): `GET /api/auth/users/me`, `POST /api/auth/tenants` (create another tenant), `GET /api/auth/applications`,
@@ -1044,7 +1054,7 @@ passes each as an environment variable from `deploy/.env` (for example the API's
 | Emails (verification, reset, invitation) are not arriving | Worker not running, provider refusing, or `Failed` rows | `src/AuthService.Api/Email/EmailDeliveryService.cs`; table `email_outbox` | `SELECT status, count(*), min(created_at) FROM email_outbox GROUP BY 1;` then `last_error`; logs `attempt ... failed, will retry` and `failed for good`; metric `auth_email_outbox_messages` |
 | Email arrives but the link opens a dead page | `Email:PublicBaseUrl` points at the wrong site (with Brevo it must be absolute https) | `EmailOptions.PublicBaseUrl`, `EmailTemplates.Render` | Open the link; check `Email__PublicBaseUrl`. |
 | Everyone gets `429` `rate_limited` on login | Proxy not trusted, all visitors share one address | `Auth:Proxy` in `deploy/docker-compose.yml`, `ClientAddressHandler` | `SELECT source_ip, count(*) FROM audit_entries GROUP BY 1 ORDER BY 2 DESC LIMIT 5;` and the top rows of `rate_limit_counters` |
-| Login (or reset, resend, service token, exchange) answers `503` `rate_limit_unavailable` / "Temporarily unavailable" | Counter store unreachable or `rate_limit_counters` missing (migration not run) | `SharedRateLimitMiddleware`; `/health/ready` | Log `The rate-limit store could not be reached ... ({Policy})`; `\d rate_limit_counters`; pending migrations |
+| Any rate-limited endpoint (login, refresh, logout and the others under "Rate limiting") answers `503` `rate_limit_unavailable` / "Temporarily unavailable" | Counter store unreachable or `rate_limit_counters` missing (migration not run) | `SharedRateLimitMiddleware`; `/health/ready` | Log `The rate-limit store could not be reached ... ({Policy})`; `\d rate_limit_counters`; pending migrations |
 | `/health/ready` returns `503` | `database: failed` (unreachable or migrations pending) or `signingKey: failed` | `ReadinessService` | Logs `Not ready: ...`; `__EFMigrationsHistory`; `SELECT * FROM signing_keys;` |
 | `/health/ready` is `200` but `/metrics` is `404` for the monitoring server | Scraper's address is not in `Observability:AllowedNetworks`, or a proxy is listed so the scraper appears as a client | `ObservabilityOptions.IsAllowed` | The address the API sees (audit `source_ip` of a request from the scraper); the CIDR setting |
 | Audit entries are missing | Event is not audited, the action rolled back, or the write was rejected | `AuditActions`, `audit.Record` call site | `SELECT action, count(*) FROM audit_entries GROUP BY 1;`; look for a `500` at that time |
@@ -1064,7 +1074,7 @@ passes each as an environment variable from `deploy/.env` (for example the API's
 
 1. **Proxy trust (`Auth:Proxy`, `AuthService:Proxy`).** A wrong range either collapses every visitor into one rate-limit bucket and one audit address, or lets a caller choose their address. Review the trusted network (the whole Docker subnet in the shipped stack) and `ForwardLimit`.
 2. **Key-encryption secret (`Auth:Tokens:KeyEncryptionKey`).** One secret protects the signing keys and webhook secrets; losing or changing it is unrecoverable and rotation is not built. Review backup of the secret apart from database backups.
-3. **Fail-closed rate limiting tied to the database.** A missed migration or a database fault turns login, reset, resend, service token and token exchange into `503`. Review the deployment order (migrate before API) and the readiness probe.
+3. **Fail-closed rate limiting tied to the database.** A missed migration or a database fault turns every rate-limited endpoint (login, refresh, logout and the rest) into `503`. Review the deployment order (migrate before API) and the readiness probe.
 4. **Email delivery silent failure.** `Failed` rows are final, and bounces are invisible. Review alerts on the failed and oldest-pending gauges.
 5. **Unbounded table growth.** No cleanup for tokens and finished outbox rows; audit retention can be switched off. Review a retention policy before the tables reach production volume.
 6. **Audit append-only protection relies on triggers and database roles.** The compose stack runs the API without the right to change them (AUTH-299); check that other deployments do the same, and see the retention note under Audit log.

@@ -170,7 +170,7 @@ Rules:
 - A new link is **not** sent if any verification token for that person was created less than **60 seconds** ago (`ResendCooldownSeconds`). The cooldown is silent: the answer is still 202. Signup's own token counts.
 - Older unused links stay valid until they expire, so a delayed first email still works.
 - One IP address may call resend **10 times per 10 minutes** (`ResendIpLimit`, `ResendIpWindowMinutes`), then gets 429.
-- The verify endpoint itself has no rate limit (the token is 256 bits of randomness, so guessing is not practical).
+- The verify endpoint is limited per IP address to 30 calls a minute (`Auth:RateLimit:VerifyEmailIpLimit`, policy `email-verification`, SEC-04). Guessing is not practical anyway: the token is 256 bits of randomness.
 
 ### How it is implemented
 
@@ -488,7 +488,7 @@ Rules:
 - Refresh does not check the email-verified flag or the lock (`locked_until`).
 - Revocation: logout revokes the family (section 6); a password reset revokes every token of the person (section 8).
 - Ending sessions also ends one that is being created (AUTH-288). Every flow that issues or revokes a refresh token locks the person's row first, so a reset, logout or replay waits for a refresh or sign-in in progress and then revokes its token too (`SessionRevocationRaceTests`).
-- The refresh endpoint is not rate limited.
+- Refresh is limited per IP address to 600 calls a minute, and logout, with its own counter, to 300 (`Auth:RateLimit:RefreshIpLimit` and `LogoutIpLimit`, SEC-04). The defaults are high because a deployment with no `Auth:Proxy` sees the whole web console as one address. A 429 on refresh leaves the console session in place; a 429 on logout ends the console session but leaves the refresh token valid.
 
 ### How it is implemented
 
@@ -727,7 +727,7 @@ Rules:
 - `forgot` always answers 202 with the same message, whether or not the address exists, and whatever the cooldown does.
 - The link is valid **60 minutes** (`TokenMinutes`) and single use.
 - An account is not sent a new link if one was created for it less than **60 seconds** ago (`RequestCooldownSeconds`). The refusal is silent.
-- Both `forgot` and `reset` count against the **same** per-IP counter: **10 requests per 10 minutes** (`IpLimit`, `IpWindowMinutes`, policy `password-reset`). Guessing links is therefore limited too (`TEN10_TheLimitCoversTryingToResetWithGuessedLinksToo`).
+- `forgot` and `reset` have separate per-IP counters (policies `password-forgot` and `password-reset`, SEC-04), each allowing **10 requests per 10 minutes** (`IpLimit`, `IpWindowMinutes`). Asking for links therefore never uses up the budget for completing a reset. Guessing links is limited too (`TEN10_TheLimitCoversTryingToResetWithGuessedLinksToo`).
 - The new password follows the password policy (8 to 128 characters). It is checked **before** the link is touched, so a weak password does not use up the link (`TEN10_AWeakNewPasswordIsRejectedWith400AndTheLinkIsNotUsedUp`).
 - A successful reset: sets the new hash, sets `failed_login_count` to 0 and `locked_until` to null, revokes every refresh token of the person, marks every other unused reset link used, and records `auth.password_reset.completed`.
 - A reset does **not** mark the email verified and does not invalidate outstanding email-verification links.
@@ -737,8 +737,8 @@ Rules:
 
 | Verb and route | Auth required | Handler | Service/method | What it does |
 |---|---|---|---|---|
-| `POST /api/auth/password/forgot` | None; shared rate limit policy `password-reset` | `PasswordResetEndpoints.ForgotAsync` (`src/AuthService.Api/Features/PasswordReset/PasswordResetEndpoints.cs`) | `PasswordResetService.RequestAsync` | Body `{ "email" }`. Always 202 with "If that email belongs to an account, a password reset link has been sent." |
-| `POST /api/auth/password/reset` | None; same policy and counter | `PasswordResetEndpoints.ResetAsync` | `PasswordResetService.ResetAsync` | Body `{ "token", "newPassword" }`. 200 `{ "reset": true }`. |
+| `POST /api/auth/password/forgot` | None; shared rate limit policy `password-forgot` | `PasswordResetEndpoints.ForgotAsync` (`src/AuthService.Api/Features/PasswordReset/PasswordResetEndpoints.cs`) | `PasswordResetService.RequestAsync` | Body `{ "email" }`. Always 202 with "If that email belongs to an account, a password reset link has been sent." |
+| `POST /api/auth/password/reset` | None; shared rate limit policy `password-reset`, with its own counter | `PasswordResetEndpoints.ResetAsync` | `PasswordResetService.ResetAsync` | Body `{ "token", "newPassword" }`. 200 `{ "reset": true }`. |
 
 Request flow (`RequestAsync`): find the user by normalised email (none: return); return if a `password_reset_tokens` row for the user has `created_at` newer than the cooldown; create a token with `SecretToken.NewValue()`; add a `PasswordResetToken` (hash only, `expires_at = now + TokenMinutes`) and enqueue `EmailTemplate.PasswordReset` with the raw token in the outbox; one `SaveChangesAsync`. It applies to every account, including unverified ones and people with no password yet. If the account was removed meanwhile (a withdrawn invitation), the foreign key fails, nothing is saved and the answer is still 202.
 
@@ -1015,7 +1015,7 @@ Likely production causes and how to confirm:
 
 1. **Refresh-token rotation under concurrency** (`RefreshService.RefreshAsync`): a duplicate or lost-response refresh revokes the whole session, including the newest token, and the audit action `auth.refresh_token.reuse_detected` is also written for tokens revoked by logout or password reset. Review whether a short grace window is wanted and whether the audit signal should distinguish theft from a duplicate.
 2. **Per-IP limits depend on correct proxy settings** (`Auth:Proxy`, `RateLimitPolicies.Resolve`): behind a load balancer without it, login, forgot and resend share one address, turning a per-IP limit into a platform-wide one (an outage for sign-in) and making audit `source_ip` useless. Review deployment configuration and add an alert on 429 volume.
-3. **Account lock-out as a denial of service** (`LoginService.RegisterFailureAsync`): anyone who knows an email can keep an account locked, with no unlock path other than waiting or a password reset. Signup, refresh and verify are unthrottled. Review whether to add support tooling and limits on signup.
+3. **Account lock-out as a denial of service** (`LoginService.RegisterFailureAsync`): anyone who knows an email can keep an account locked, with no unlock path other than waiting or a password reset. Signup is unthrottled. Review whether to add support tooling and limits on signup.
 4. **Unbounded growth and no absolute session limit** (`refresh_tokens`, `email_verification_tokens`, `password_reset_tokens`, `audit_entries`): nothing purges the three token tables, and refresh renewal is sliding with no maximum age. Review cleanup jobs and a maximum session age.
 5. **Access tokens cannot be revoked** (`IdentityAuthentication`): lock, disable, logout and password reset do not stop an already issued token for up to 15 minutes plus 30 seconds, and refresh does not check lock or verification. Review if that window is acceptable for admin actions.
 6. **Email dependence** (`EmailTemplates`, `email_outbox`): verification and reset work only if the outbox worker and provider work, and the silent cooldown hides failures. Review monitoring of `email_outbox` `Failed` rows.
