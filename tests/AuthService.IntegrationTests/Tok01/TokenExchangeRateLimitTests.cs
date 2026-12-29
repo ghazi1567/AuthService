@@ -8,7 +8,7 @@ using AuthService.IntegrationTests.Infrastructure;
 namespace AuthService.IntegrationTests.Tok01;
 
 /// <summary>
-/// Token exchange is limited per signed-in person (and per IP address for a caller with no valid token), so a looping client
+/// Token exchange is limited per signed-in person (and per IP address for a caller without an identity token), so a looping client
 /// cannot hammer the database. These tests have no ticket: they close a known gap.
 /// </summary>
 public sealed class TokenExchangeRateLimitTests(PostgresContainerFixture postgres) : AuthApiTestBase(postgres)
