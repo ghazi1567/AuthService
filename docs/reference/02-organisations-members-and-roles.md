@@ -444,7 +444,7 @@ Flow of `ResendAsync`: lock the membership row (`FOR UPDATE`); not found `NotFou
 refuse with `NoSeatAvailable`; otherwise replace `token_hash`, `expires_at`, `last_sent_at` on the
 same invitation row, enqueue the email, audit, save, commit. Simultaneous resends send one email (the row lock).
 
-Flow of `RevokeAsync`: lock the membership row (`FOR UPDATE`); not found `NotFound`; if not `Invited` or no unused invitation, `NotPending`;
+Flow of `RevokeAsync`: find the membership's user and lock that user row (`LockUserAsync`, as accepting does, so the two take turns); lock the membership row (`FOR UPDATE`); not found `NotFound`; if not `Invited` or no unused invitation, `NotPending`;
 delete the invitations, `membership_roles`, `application_access` and the membership (children first: the foreign keys restrict); delete the
 user if it has no password and no other membership; audit `auth.invitation.revoked`; save, commit. Revoke and accept take the same row
 lock, so they cannot both win.
@@ -457,13 +457,17 @@ Anyone who keeps their account keeps their tokens. Tests: `Ten08/WithdrawalWithT
 Flow of `AcceptAsync`:
 
 1. Hash the token and find the invitation by `token_hash`. Missing, `used_at` set, or `expires_at <= now`: `Gone`.
-2. Load the membership; not `Invited`: `Gone`. Load the user; `isNewPerson = password_hash is null`.
-3. New person: validate the password (`PasswordPolicy.Validate`) and hash it **before** the transaction. Existing person: require a
-   logged-in identity token for the same user and no password.
-4. In a transaction, claim the invitation with `UPDATE ... SET used_at = now WHERE id = ... AND used_at IS NULL AND expires_at > now`;
+2. Load the membership; not `Invited`: `Gone`. Tenant suspended: `TenantSuspended`. Load the user; gone (withdrawn meanwhile): `Gone`.
+3. No password yet: validate the new one (`PasswordPolicy.Validate`) and hash it **before** the transaction. These first reads only
+   decide whether to hash.
+4. In a transaction, lock the user row (`LockUserAsync`), take a fresh time and read again (SEC-19): the invitation (same
+   `token_hash`, unused, not expired) and the membership (`Invited`), else `Gone`; then the user's password.
+5. A person who has a password (including one set by a reset while this request ran) must be logged in as that user and send no
+   password: `LoginRequired`, `WrongUser` or `PasswordNotAllowed`. Nothing is written.
+6. Claim the invitation with `UPDATE ... SET used_at = now WHERE id = ... AND token_hash = ... AND used_at IS NULL AND expires_at > now`;
    zero rows: roll back, `Gone`.
-5. Activate with `UPDATE ... SET status = 'Active' WHERE id = ... AND status = 'Invited'`; zero rows: roll back, `Gone`.
-6. New person: set `password_hash`, and `email_verified_at ??= now`. Audit `InvitationAccepted` (actor = the user), save, commit.
+7. Activate with `UPDATE ... SET status = 'Active' WHERE id = ... AND status = 'Invited'`; zero rows: roll back, `Gone`.
+8. New person: set `password_hash`, and `email_verified_at ??= now`. Audit `InvitationAccepted` (actor = the user), save, commit.
 
 `LoggedInUserAsync` authenticates the JWT bearer scheme manually. A missing, invalid or *product* token (one with an `aud` claim)
 counts as "nobody".
@@ -543,7 +547,7 @@ Edge cases and half-states:
 - **Resend cooldown starts when the email is queued** (`last_sent_at = now`), not when it is actually delivered.
 - **Person used password reset before accepting:** they now have a password, so `isNewPerson` is false. The link then needs a login
   and rejects a password (`401 login_required`, `400 password_not_allowed`). The web page handles the existing-person path.
-  This follows from `AcceptInvitationService`; I did not find a test for it.
+  This also holds when the reset lands while the acceptance is in progress (`Sec19/AcceptInvitationRaceTests`).
 - **Spam filters / wrong `PublicBaseUrl`:** the invite exists (`201`) but the person never receives a working link.
 - The accept endpoint is anonymous and has no rate limit. Guessing the token is not realistic: `SecretToken.NewValue()` is 256 bits of randomness.
 

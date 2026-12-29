@@ -362,8 +362,8 @@ public sealed class InvitationTests(PostgresContainerFixture postgres) : AuthApi
 
         var responses = await Task.WhenAll(AcceptAsync(token, Password, null, ct), AcceptAsync(token, Password, null, ct), AcceptAsync(token, Password, null, ct));
 
-        responses.Count(response => response.StatusCode == HttpStatusCode.OK).ShouldBe(1);
-        responses.Count(response => response.StatusCode == HttpStatusCode.Gone).ShouldBe(2);
+        // Compared as a whole, so a failure shows every status code.
+        responses.Select(response => response.StatusCode).Order().ShouldBe([HttpStatusCode.OK, HttpStatusCode.Gone, HttpStatusCode.Gone]);
     }
 
     [Fact]
