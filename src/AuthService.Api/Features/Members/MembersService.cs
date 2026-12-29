@@ -229,7 +229,20 @@ public sealed class MembersService(AuthDbContext db, AuditLog audit, TimeProvide
         from membership in db.TenantMemberships.AsNoTracking()
         join user in db.Users on membership.UserId equals user.Id
         where membership.TenantId == tenantId
-        select new MemberRow { Id = membership.Id, Email = user.Email, DisplayName = user.DisplayName, Status = membership.Status, CreatedAt = membership.CreatedAt };
+
+        // The name belongs to the person's account, not to this tenant, so it is not shown until they have joined (SEC-35). Never joined:
+        // still Invited, or disabled with the invitation unused (accepting uses it, and so does disabling an Active member).
+        let neverAccepted = membership.Status == MembershipStatus.Invited
+            || (membership.Status == MembershipStatus.Disabled && db.Invitations.Any(
+                invitation => invitation.TenantId == tenantId && invitation.MembershipId == membership.Id && invitation.UsedAt == null))
+        select new MemberRow
+        {
+            Id = membership.Id,
+            Email = user.Email,
+            DisplayName = neverAccepted ? null : user.DisplayName,
+            Status = membership.Status,
+            CreatedAt = membership.CreatedAt,
+        };
 
     private async Task<List<MemberItem>> LoadAsync(Guid tenantId, Guid membershipId, CancellationToken cancellationToken) =>
         await ToItemsAsync(tenantId, await MemberRows(tenantId).Where(row => row.Id == membershipId).ToListAsync(cancellationToken), cancellationToken);
