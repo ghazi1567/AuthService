@@ -459,7 +459,7 @@ Likely production causes and how to confirm:
 ### Decisions and open questions
 
 - Locking counts consecutive wrong passwords for real accounts only. Unknown emails are not counted, so the lock state is never created for addresses that do not exist and cannot be used to test existence.
-- Counting is one atomic SQL statement; there is no read-modify-write race.
+- Counting reads the count and then writes it (SEC-40). That is safe only because the user row is locked first (`LockUserAsync`, see the lock order under [Refresh tokens](#refresh-tokens)): without the lock, simultaneous wrong passwords could be miscounted and slip past the limit.
 - A locked attempt still costs a password hash so response time does not reveal the lock.
 - **Risk:** targeted lock-out (above) is a denial-of-service against any known customer email. The per-IP limit does not help against a distributed attacker. Review whether to add an unlock path for support and some per-account backoff other than a fixed 15 minutes.
 - **Risk:** the per-IP limit protects nothing if `Auth:Proxy` is not set behind a proxy. It becomes a global limit of 20 logins per minute for the whole customer base.
@@ -506,11 +506,12 @@ Flow (`RefreshService.RefreshAsync`):
 6. `tokens.CreateRefreshToken(userId, familyId, now)`, add it, `SaveChangesAsync`, commit.
 7. `tokens.CreateAccessToken(userId, now)` and return.
 
-**Lock order (AUTH-288).** `LockUserAsync` runs `SELECT 1 FROM users WHERE id = ... FOR NO KEY UPDATE`. It is taken before any other row lock by the four flows below, and each takes only one user's lock, so they cannot deadlock with each other. A new flow that issues or revokes refresh tokens must do the same. `NO KEY` does not block inserts that only reference the user (a new reset link, for example). Email verification takes the same lock before its token. Withdrawing an invitation takes the full `FOR UPDATE` on the person it may remove, to block those inserts too (part 2).
+**Lock order (AUTH-288).** `LockUserAsync` runs `SELECT 1 FROM users WHERE id = ... FOR NO KEY UPDATE`. It is taken before any other row lock by the flows below, and each takes only one user's lock, so they cannot deadlock with each other. A new flow that issues or revokes refresh tokens must do the same. `NO KEY` does not block inserts that only reference the user (a new reset link, for example). Email verification takes the same lock before its token. Withdrawing an invitation takes the full `FOR UPDATE` on the person it may remove, to block those inserts too (part 2).
 
 | Flow | Locks, in order |
 |---|---|
 | Sign-in | user row, then inserts the refresh token |
+| Wrong password (SEC-40; issues no token) | user row, then updates that row (unless refused) and inserts the audit entries |
 | Refresh, and replay of a spent token | user row, then the family's refresh token rows |
 | Logout | user row, then the family's refresh token rows |
 | Password reset | user row, then the reset link, the person's refresh token rows and their other reset links |
