@@ -449,6 +449,11 @@ delete the invitations, `membership_roles`, `application_access` and the members
 user if it has no password and no other membership; audit `auth.invitation.revoked`; save, commit. Revoke and accept take the same row
 lock, so they cannot both win.
 
+Such a person may hold password reset and email verification tokens (anyone who knows the address can ask for them), so those are deleted
+with them, in the same transaction (SEC-36, AUTH-325). Revoke first locks a password-less user's row `FOR UPDATE`, which makes a request that is saving a
+new token wait; that request then fails its foreign key, saves nothing and still answers `202`. A link used at the same moment answers `410`.
+Anyone who keeps their account keeps their tokens. Tests: `Ten08/WithdrawalWithTokensTests`.
+
 Flow of `AcceptAsync`:
 
 1. Hash the token and find the invitation by `token_hash`. Missing, `used_at` set, or `expires_at <= now`: `Gone`.

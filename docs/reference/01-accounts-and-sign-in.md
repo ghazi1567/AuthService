@@ -184,11 +184,11 @@ Verify flow (`EmailVerificationService.VerifyAsync`):
 1. Hash the presented token with `SecretToken.Hash` and look it up by `token_hash`. Unknown gives `InvalidOrExpired`.
 2. If the owning user is already verified, return `AlreadyVerified` (mapped to 200).
 3. If `used_at` is set or `expires_at <= now`, return `InvalidOrExpired`.
-4. Open a transaction. Claim the token with one conditional `UPDATE ... WHERE used_at IS NULL AND expires_at > now`. If zero rows changed (a simultaneous open of the same link), roll back and answer `AlreadyVerified` if the user is now verified, otherwise `InvalidOrExpired`.
+4. Open a transaction and lock the user row (`LockUserAsync`, the same order as a reset). Claim the token with one conditional `UPDATE ... WHERE used_at IS NULL AND expires_at > now`. If zero rows changed (a simultaneous open of the same link), roll back and answer `AlreadyVerified` if the user is now verified, otherwise `InvalidOrExpired`.
 5. Set `users.email_verified_at = now` where it was null. Only if a row changed, record `AuditActions.EmailVerified` and `SaveChangesAsync`.
 6. Mark all the person's other unused tokens used. Commit. Result `Verified`.
 
-Resend flow (`EmailVerificationService.ResendAsync`): normalised email from `EmailNormalizer.Normalize`; find the user; return silently if none or already verified; return silently if any token has `created_at` newer than now minus the cooldown; otherwise `Issue(...)` and save (token row and outbox row in one transaction).
+Resend flow (`EmailVerificationService.ResendAsync`): normalised email from `EmailNormalizer.Normalize`; find the user; return silently if none or already verified; return silently if any token has `created_at` newer than now minus the cooldown; otherwise `Issue(...)` and save (token row and outbox row in one transaction). If the account was removed meanwhile (a withdrawn invitation), the foreign key fails, nothing is saved and the answer is still 202.
 
 Data:
 
@@ -506,7 +506,7 @@ Flow (`RefreshService.RefreshAsync`):
 6. `tokens.CreateRefreshToken(userId, familyId, now)`, add it, `SaveChangesAsync`, commit.
 7. `tokens.CreateAccessToken(userId, now)` and return.
 
-**Lock order (AUTH-288).** `LockUserAsync` runs `SELECT 1 FROM users WHERE id = ... FOR NO KEY UPDATE`. It is taken before any other row lock by the four flows below, and each takes only one user's lock, so they cannot deadlock with each other. A new flow that issues or revokes refresh tokens must do the same. `NO KEY` does not block inserts that only reference the user (a new reset link, for example).
+**Lock order (AUTH-288).** `LockUserAsync` runs `SELECT 1 FROM users WHERE id = ... FOR NO KEY UPDATE`. It is taken before any other row lock by the four flows below, and each takes only one user's lock, so they cannot deadlock with each other. A new flow that issues or revokes refresh tokens must do the same. `NO KEY` does not block inserts that only reference the user (a new reset link, for example). Email verification takes the same lock before its token. Withdrawing an invitation takes the full `FOR UPDATE` on the person it may remove, to block those inserts too (part 2).
 
 | Flow | Locks, in order |
 |---|---|
@@ -740,13 +740,13 @@ Rules:
 | `POST /api/auth/password/forgot` | None; shared rate limit policy `password-reset` | `PasswordResetEndpoints.ForgotAsync` (`src/AuthService.Api/Features/PasswordReset/PasswordResetEndpoints.cs`) | `PasswordResetService.RequestAsync` | Body `{ "email" }`. Always 202 with "If that email belongs to an account, a password reset link has been sent." |
 | `POST /api/auth/password/reset` | None; same policy and counter | `PasswordResetEndpoints.ResetAsync` | `PasswordResetService.ResetAsync` | Body `{ "token", "newPassword" }`. 200 `{ "reset": true }`. |
 
-Request flow (`RequestAsync`): find the user by normalised email (none: return); return if a `password_reset_tokens` row for the user has `created_at` newer than the cooldown; create a token with `SecretToken.NewValue()`; add a `PasswordResetToken` (hash only, `expires_at = now + TokenMinutes`) and enqueue `EmailTemplate.PasswordReset` with the raw token in the outbox; one `SaveChangesAsync`. It applies to every account, including unverified ones and people with no password yet.
+Request flow (`RequestAsync`): find the user by normalised email (none: return); return if a `password_reset_tokens` row for the user has `created_at` newer than the cooldown; create a token with `SecretToken.NewValue()`; add a `PasswordResetToken` (hash only, `expires_at = now + TokenMinutes`) and enqueue `EmailTemplate.PasswordReset` with the raw token in the outbox; one `SaveChangesAsync`. It applies to every account, including unverified ones and people with no password yet. If the account was removed meanwhile (a withdrawn invitation), the foreign key fails, nothing is saved and the answer is still 202.
 
 Reset flow (`ResetAsync`):
 
 1. Endpoint validates `Token` present and `PasswordPolicy.Validate(newPassword)`. Failure gives 400 and nothing is consumed.
 2. Hash the token, look it up. Unknown, `used_at` set or `expires_at <= now` gives `InvalidOrExpired`.
-3. Load the user and compute the new hash **before** the transaction (the hash is slow).
+3. Load the user (gone, because an invitation was just withdrawn: `InvalidOrExpired`) and compute the new hash **before** the transaction (the hash is slow).
 4. Begin a transaction and lock the user row (see [Refresh tokens](#refresh-tokens)). Claim the link with one conditional `UPDATE ... WHERE used_at IS NULL AND expires_at > now`; zero rows gives `InvalidOrExpired` (simultaneous use of the same link).
 5. Set `password_hash`, `failed_login_count = 0`, `locked_until = null`. Record `auth.password_reset.completed`. `SaveChangesAsync`.
 6. `RevokeAllRefreshTokensAsync(user.Id, now)`; mark other unused reset tokens used; commit.

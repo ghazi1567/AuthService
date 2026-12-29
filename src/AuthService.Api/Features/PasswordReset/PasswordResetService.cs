@@ -64,7 +64,14 @@ public sealed class PasswordResetService(
 
         // Queued in the same save, so the email exists only if its token does.
         outbox.Enqueue(EmailTemplate.PasswordReset, user.Email, new Dictionary<string, string> { ["token"] = token, [EmailLifetime.DataKey] = EmailLifetime.Describe(TimeSpan.FromMinutes(options.Value.TokenMinutes)) });
-        await db.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException exception) when (exception.IsForeignKeyViolation())
+        {
+            // The account was removed while this ran (a withdrawn invitation). Nothing was saved, so there is nothing to send.
+        }
     }
 
     public async Task<ResetPasswordResult> ResetAsync(string token, string newPassword, CancellationToken cancellationToken)
@@ -81,7 +88,13 @@ public sealed class PasswordResetService(
         }
 
         // The slow password hash is computed before the transaction, so locks are held only briefly.
-        var user = await db.Users.SingleAsync(candidate => candidate.Id == stored.UserId, cancellationToken);
+        var user = await db.Users.SingleOrDefaultAsync(candidate => candidate.Id == stored.UserId, cancellationToken);
+        if (user is null)
+        {
+            // Removed since the token was read (a withdrawn invitation), and the link went with it.
+            return ResetPasswordResult.InvalidOrExpired;
+        }
+
         var newHash = passwordHasher.HashPassword(user, newPassword);
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
