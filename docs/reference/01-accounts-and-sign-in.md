@@ -292,8 +292,8 @@ Rules:
 Flow (`LoginService.LoginAsync`):
 
 1. The endpoint rejects a blank email or an empty password with 400, then calls `EmailNormalizer.Normalize` on the email.
-2. Look up the user by `email`. If there is no user, or `password_hash` is null: run `VerifyHashedPassword` against `DummyHash`, record `auth.login.failed` with detail `unknown_account` (actor `Anonymous`, the email is not recorded) and return `InvalidCredentials`.
-3. If `locked_until > now`: run the dummy hash check, record `auth.login.failed` with detail `account_locked` and return `InvalidCredentials`. The attempt is not counted.
+2. Look up the user by `email`. If there is no user, or `password_hash` is null: run `VerifyHashedPassword` against `DummyHash`, record `auth.login.failed` with detail `unknown_account` (actor `Anonymous`, the email is not recorded) and return `InvalidCredentials`. The entry is saved even if the caller disconnects while the password is being checked.
+3. If `locked_until > now`: run the dummy hash check, record `auth.login.failed` with detail `account_locked` and return `InvalidCredentials`. The attempt is not counted. This entry too is saved even if the caller disconnects during that check.
 4. Verify the password with `IPasswordHasher<User>`. On failure call `RegisterFailureAsync` (section 4) and return `InvalidCredentials`.
 5. On success, begin a transaction, lock the user row (`LockUserAsync`, see [Refresh tokens](#refresh-tokens)) and read `password_hash`, `failed_login_count` and `locked_until` again. The steps below run under that lock and each one commits.
 6. If `locked_until > now`, wrong passwords locked the account while this one was being checked (SEC-18): record `auth.login.failed` detail `account_locked` and return `InvalidCredentials`. The lock stays.

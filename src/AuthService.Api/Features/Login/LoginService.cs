@@ -51,8 +51,9 @@ public sealed class LoginService(
         {
             passwordHasher.VerifyHashedPassword(DummyUser, DummyHash, password);
 
-            // Nobody to name, and the email that was tried is not recorded.
-            await RecordFailureAsync(AuditActor.Anonymous, "unknown_account", cancellationToken);
+            // Nobody to name, and the email that was tried is not recorded. Not cancellable: hanging up during the check must
+            // not keep the attempt out of the audit log (SEC-54).
+            await RecordFailureAsync(AuditActor.Anonymous, "unknown_account", CancellationToken.None);
             return new LoginResult.InvalidCredentials();
         }
 
@@ -62,7 +63,7 @@ public sealed class LoginService(
         if (user.LockedUntil is { } lockedUntil && lockedUntil > now)
         {
             passwordHasher.VerifyHashedPassword(DummyUser, DummyHash, password);
-            await RecordFailureAsync(AuditActor.User(user.Id), "account_locked", cancellationToken);
+            await RecordFailureAsync(AuditActor.User(user.Id), "account_locked", CancellationToken.None);
             return new LoginResult.InvalidCredentials();
         }
 
