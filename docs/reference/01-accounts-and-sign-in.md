@@ -730,7 +730,8 @@ Rules:
 - `forgot` and `reset` have separate per-IP counters (policies `password-forgot` and `password-reset`, SEC-04), each allowing **10 requests per 10 minutes** (`IpLimit`, `IpWindowMinutes`). Asking for links therefore never uses up the budget for completing a reset. Guessing links is limited too (`TEN10_TheLimitCoversTryingToResetWithGuessedLinksToo`).
 - The new password follows the password policy (8 to 128 characters). It is checked **before** the link is touched, so a weak password does not use up the link (`TEN10_AWeakNewPasswordIsRejectedWith400AndTheLinkIsNotUsedUp`).
 - A successful reset: sets the new hash, sets `failed_login_count` to 0 and `locked_until` to null, revokes every refresh token of the person, marks every other unused reset link used, and records `auth.password_reset.completed`.
-- A reset does **not** mark the email verified and does not invalidate outstanding email-verification links.
+- A reset also marks the email verified if it was not already (an existing time is kept), because completing it proves control of the mailbox. It records no separate `auth.email.verified` entry.
+- A reset does not invalidate outstanding email-verification links. Once the address is verified, opening one changes nothing and answers that it is already verified.
 - No email is sent to tell the owner that their password changed (the only templates are `Verification`, `PasswordReset` and `Invitation`).
 
 ### How it is implemented
@@ -748,7 +749,7 @@ Reset flow (`ResetAsync`):
 2. Hash the token, look it up. Unknown, `used_at` set or `expires_at <= now` gives `InvalidOrExpired`.
 3. Load the user (gone, because an invitation was just withdrawn: `InvalidOrExpired`) and compute the new hash **before** the transaction (the hash is slow).
 4. Begin a transaction and lock the user row (see [Refresh tokens](#refresh-tokens)). Claim the link with one conditional `UPDATE ... WHERE used_at IS NULL AND expires_at > now`; zero rows gives `InvalidOrExpired` (simultaneous use of the same link).
-5. Set `password_hash`, `failed_login_count = 0`, `locked_until = null`. Record `auth.password_reset.completed`. `SaveChangesAsync`.
+5. Set `password_hash`, `failed_login_count = 0`, `locked_until = null`, and `email_verified_at = now` if it is null. Record `auth.password_reset.completed`. `SaveChangesAsync`.
 6. `RevokeAllRefreshTokensAsync(user.Id, now)`; mark other unused reset tokens used; commit.
 7. Log information: "Password reset completed for account {UserId}; all its sessions were revoked."
 
@@ -801,7 +802,7 @@ Likely production causes and how to confirm:
 |---|---|
 | Reset email not arriving | `SELECT status, attempts, last_error, created_at, sent_at FROM email_outbox WHERE to_address = '<email>' AND template = 'PasswordReset' ORDER BY created_at DESC;` No row: no account, or cooldown suppressed it (`SELECT created_at, expires_at, used_at FROM password_reset_tokens WHERE user_id = '<user id>' ORDER BY created_at DESC;`). `Failed` or old `Pending`: provider or worker problem (part 5). |
 | "Link invalid" straight after requesting | A second request produced no second link (cooldown) but the person opened a different, older or already-used link; or 60 minutes passed; or the link was used once (even by a mail scanner that submits it). Check `used_at` and `expires_at` on the user's tokens. |
-| Reset worked but person cannot log in | Unverified email (`email_verified_at` null) or the account was locked again. |
+| Reset worked but person cannot log in | The account was locked again, or the reset was done before AUTH-266 was deployed and `email_verified_at` is still null (resend, section 2). |
 | Many people get 429 on forgot or reset | Proxy not configured (`Auth__Proxy__*`), or a shared NAT address. |
 
 ### Decisions and open questions
@@ -809,7 +810,6 @@ Likely production causes and how to confirm:
 - Single-use link, stored hashed, short life, per-IP limit on both endpoints, and a per-account cooldown: the standard set for this flow. The password check before consuming the link avoids punishing typos.
 - Signing the person out everywhere on reset is a deliberate security choice (comment: "Whoever knew the old password, or held a session, is signed out everywhere").
 - **Inconsistent:** `forgot` and `reset` share one limit, which is protective but surprising.
-- **Open question:** should a successful reset also verify the email, since receiving the link proves control of the mailbox? Today it does not (see edge cases).
 - **Open question:** should the owner be told by email that the password was changed? No such template exists.
 - **Inconsistent:** the email states "1 hour" regardless of `TokenMinutes`.
 - **Inconsistent:** the README text still says the audit log "will record it too once it exists"; it already does.
@@ -1032,4 +1032,4 @@ Likely production causes and how to confirm:
 - **Assumption (confirm):** no maximum length at login is acceptable because the per-IP limit applies.
 - **Unknown:** the exact password-hash algorithm parameters (iteration count, PRF). No hasher options are set in the repository, so they follow the `Microsoft.Extensions.Identity.Core` default for the framework version; the package version in the project files would settle it.
 - **Unknown:** the file names of the other reference parts (email delivery, tokens and keys, token exchange, invitations). Links to those parts in this file point at the README until the names are fixed.
-- **Open questions for the owner:** whether a successful password reset should mark the email verified; whether the owner should be emailed when their password changes; whether signup needs a rate limit; whether refresh should check lock and verification; whether a grace period for concurrent refresh is wanted; whether `refresh_tokens` and the other token tables need a cleanup job.
+- **Open questions for the owner:** whether the owner should be emailed when their password changes; whether signup needs a rate limit; whether refresh should check lock and verification; whether a grace period for concurrent refresh is wanted; whether `refresh_tokens` and the other token tables need a cleanup job.
