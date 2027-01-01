@@ -113,7 +113,7 @@ public sealed class LoginService(
         // Past this point the password was right, so telling the person why they cannot log in leaks nothing to a guesser.
         var memberships = await db.ListMembershipsAsync(user.Id, cancellationToken);
 
-        if (AccountAccess.IsDisabled(memberships.ConvertAll(membership => membership.Status)))
+        if (AccountAccess.IsDisabled(await db.ListAcceptedStatusesAsync(user.Id, cancellationToken)))
         {
             await RecordFailureAsync(AuditActor.User(user.Id), "account_disabled", cancellationToken);
             await transaction.CommitAsync(cancellationToken);
