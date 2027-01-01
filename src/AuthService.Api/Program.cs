@@ -213,10 +213,22 @@ if (app.Services.GetRequiredService<IOptions<LoginProtectionOptions>>().Value.Pr
     throw new InvalidOperationException(string.Join(" ", lockoutProblems));
 }
 
+// A signing-key refresh interval too large for the worker to wait would leave it spinning. The cap is well inside that.
+if (app.Services.GetRequiredService<IOptions<IdentityTokenOptions>>().Value.Problems().ToList() is { Count: > 0 } tokenProblems)
+{
+    throw new InvalidOperationException(string.Join(" ", tokenProblems));
+}
+
 // An audit retention shorter than the database will delete stops the deployment instead of quietly keeping entries longer.
 if (app.Services.GetRequiredService<IOptions<AuditOptions>>().Value.Problems().ToList() is { Count: > 0 } auditProblems)
 {
     throw new InvalidOperationException(string.Join(" ", auditProblems));
+}
+
+// A refresh-token cleanup retention below a day stops the deployment instead of removing tokens that still work.
+if (app.Services.GetRequiredService<IOptions<CleanupOptions>>().Value.Problems().ToList() is { Count: > 0 } cleanupProblems)
+{
+    throw new InvalidOperationException(string.Join(" ", cleanupProblems));
 }
 
 // Outside the exception handler, so a request that ends in an error is counted with its 500.

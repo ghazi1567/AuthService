@@ -44,6 +44,12 @@ public sealed class PasswordResetService(
             return;
         }
 
+        // Requests for one account take turns, so those arriving together cannot each pass the cooldown (SEC-46). An advisory lock,
+        // not the user row, so asking for links does not hold up sign-in.
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({"password-reset:" + user.Id}, 0))", cancellationToken);
+
         var now = timeProvider.GetUtcNow();
         var since = now - TimeSpan.FromSeconds(options.Value.RequestCooldownSeconds);
         if (await db.PasswordResetTokens.AnyAsync(token => token.UserId == user.Id && token.CreatedAt > since, cancellationToken))
@@ -67,6 +73,7 @@ public sealed class PasswordResetService(
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
         }
         catch (DbUpdateException exception) when (exception.IsForeignKeyViolation())
         {
@@ -114,6 +121,9 @@ public sealed class PasswordResetService(
             return ResetPasswordResult.InvalidOrExpired;
         }
 
+        // Read again under the lock: wrong passwords may have locked the account while the new one was hashed. Against the older copy,
+        // clearing the lock would look like no change and not be written (SEC-24).
+        await db.Entry(user).ReloadAsync(cancellationToken);
         user.PasswordHash = newHash;
 
         // A reset ends any run of wrong passwords and any lockout (TEN-12).

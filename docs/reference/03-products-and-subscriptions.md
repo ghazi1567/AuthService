@@ -940,7 +940,7 @@ Flow of subscribe (`SubscribeTenantService.SubscribeAsync`):
 Flow of a test organisation (`CreateTestOrganisationAsync`, ONB-02): validate `Name` (trimmed, at most `SignupValidator.MaxTenantNameLength`), `OwnerEmail`
 (normalised like signup) and `MaxSeats` (at least 1) with `400` on `Name`, `OwnerEmail` or `MaxSeats`; the product must exist, not be built in and be active
 (`application_not_found`, `application_not_active`); the owner must exist (`owner_not_found`), have a verified email (`owner_email_not_verified`) and not be
-disabled in every membership (`owner_disabled`, `AccountAccess.IsDisabled`). Then `AddTenantWithOwner` and the audit entry `auth.tenant.created` (actor = the admin)
+disabled in every accepted membership (`owner_disabled`, `AccountAccess.IsDisabled`; never-accepted invitations do not count). Then `AddTenantWithOwner` and the audit entry `auth.tenant.created` (actor = the admin)
 are saved, and `SubscribeAsync` runs as above. The two saves are separate: if the product were withdrawn between the check and the subscribe, the organisation exists
 without a subscription and the answer is `409 organisation_not_subscribed`.
 

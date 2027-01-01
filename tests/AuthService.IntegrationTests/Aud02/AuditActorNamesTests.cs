@@ -113,6 +113,72 @@ public sealed class AuditActorNamesTests(PostgresContainerFixture postgres) : Au
         items.ShouldAllBe(entry => entry.TenantId == a.Account.TenantId);
     }
 
+    [Theory]
+    [InlineData(MembershipStatus.Invited)]
+    [InlineData(MembershipStatus.Disabled)]
+    public async Task SEC44_APersonWhoNeverAcceptedIsNotNamedToTheOrganisationButIsToThePlatform(MembershipStatus status)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (_, adminToken) = await CreatePlatformAdminAsync(AdminEmail, ct);
+        var a = await TenantAsync("Tenant A", "boss@a.com", ct);
+        var outsider = await SignUpVerifiedAsync("Other Co", "pat@other.com", ct);
+        await SetDisplayNameAsync(outsider.UserId, "Pat Person", ct);
+        await RecordAsync(a.Account.TenantId, AuditActorType.User, outsider.UserId, AuditActions.RoleUpdated, ct);
+        await InvitedAsync(a, outsider.UserId, status, accepted: false, ct);
+
+        (await ReadTenantAsync(a.Token, ct)).Items.Single(entry => entry.ActorId == outsider.UserId).ActorName.ShouldBeNull();
+        var raw = await (await GetAsync(TenantAuditEndpoints.Route, a.Token, ct)).Content.ReadAsStringAsync(ct);
+        raw.ShouldNotContain("Pat Person");
+        raw.ShouldNotContain("pat@other.com");
+
+        var response = await GetAsync($"{AuditAdminEndpoints.Route}?actorId={outsider.UserId}", adminToken, ct);
+        (await response.Content.ReadFromJsonAsync<AuditPageResponse>(Json, ct))!.Items.ShouldAllBe(entry => entry.ActorName == "Pat Person");
+    }
+
+    [Theory]
+    [InlineData(MembershipStatus.Active)]
+    [InlineData(MembershipStatus.Disabled)]
+    public async Task SEC44_AnAcceptedMemberIsStillNamed(MembershipStatus status)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var a = await TenantAsync("Tenant A", "boss@a.com", ct);
+        var member = await SignUpVerifiedAsync("Other Co", "pat@other.com", ct);
+        await SetDisplayNameAsync(member.UserId, "Pat Person", ct);
+        await RecordAsync(a.Account.TenantId, AuditActorType.User, member.UserId, AuditActions.RoleUpdated, ct);
+        await InvitedAsync(a, member.UserId, status, accepted: true, ct);
+
+        (await ReadTenantAsync(a.Token, ct)).Items.Single(entry => entry.ActorId == member.UserId).ActorName.ShouldBe("Pat Person");
+    }
+
+    private Task SetDisplayNameAsync(Guid userId, string name, CancellationToken ct) =>
+        WithDbAsync(db => db.Users.Where(user => user.Id == userId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(user => user.DisplayName, name), ct));
+
+    /// <summary>A membership that came from an invitation, which has or has not been used.</summary>
+    private async Task InvitedAsync(Tenant tenant, Guid userId, MembershipStatus status, bool accepted, CancellationToken ct)
+    {
+        await AddMembershipAsync(userId, tenant.Account.TenantId, status, ct);
+        await WithDbAsync(async db =>
+        {
+            var membership = await db.TenantMemberships.SingleAsync(
+                candidate => candidate.TenantId == tenant.Account.TenantId && candidate.UserId == userId, ct);
+            var now = DateTimeOffset.UtcNow;
+            db.Invitations.Add(new Invitation
+            {
+                Id = Guid.CreateVersion7(),
+                TenantId = tenant.Account.TenantId,
+                MembershipId = membership.Id,
+                InvitedByUserId = tenant.Account.UserId,
+                TokenHash = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N"),
+                CreatedAt = now,
+                LastSentAt = now,
+                ExpiresAt = now.AddDays(7),
+                UsedAt = accepted ? now : null,
+            });
+            await db.SaveChangesAsync(ct);
+        });
+    }
+
     private Task RecordAsync(Guid tenantId, AuditActorType type, Guid? actorId, string action, CancellationToken ct) =>
         WithDbAsync(async db =>
         {

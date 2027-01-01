@@ -154,8 +154,7 @@ public static class ApplicationSubscriptionAdminEndpoints
                 "This person hasn't verified their email yet, so they can't sign in. Ask them to verify it first.");
         }
 
-        var memberships = await db.TenantMemberships.Where(membership => membership.UserId == owner.Id)
-            .Select(membership => membership.Status).ToListAsync(cancellationToken);
+        var memberships = await db.ListAcceptedStatusesAsync(owner.Id, cancellationToken);
         if (AccountAccess.IsDisabled(memberships))
         {
             return ApiProblem.Create(StatusCodes.Status409Conflict, "owner_disabled", "Owner's account is disabled",
