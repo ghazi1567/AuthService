@@ -207,8 +207,7 @@ Rules:
   enabling, if it has not expired.
 - **An Invited person cannot be enabled** (`409` `membership_invited`: "They become Active by accepting it."). They can be disabled,
   which only blocks the link while they are Disabled: it does not withdraw the invitation. To withdraw it use
-  `DELETE .../invitations/{membershipId}` (see Invitations), which answers `409` `invitation_not_pending` while they are Disabled, so
-  enable them first.
+  `DELETE .../invitations/{membershipId}` (see Invitations), which also works while they are Disabled (SEC-32).
 - **Disabling frees seats.** A Disabled member's `application_access` rows stay but are not counted
   (`SeatsUsedAsync` counts Active memberships and Invited ones whose invitation has not expired; see Invitations).
 - **Enabling re-checks seats** (not for a never-accepted invitation that has expired, which holds no seat; resending checks it). For every product the member has access to, the subscription row is locked and, if the subscription
@@ -394,7 +393,8 @@ Rules:
 - **Withdrawing.** `DELETE /api/auth/tenants/me/invitations/{membershipId}` needs `members.invite` at `Full` and answers `204`. It deletes the
   pending membership with its roles, access rows and invitation, so the link is `410` at once, the seats are free, and the address can be
   invited again (a membership that stayed would make that `409` `already_member`). A user with no password and no other membership is
-  deleted too. It works on an expired invitation. An accepted or never-invited membership is `409` `invitation_not_pending`, another
+  deleted too. It works on an expired invitation. It also works on a `Disabled` membership that never accepted, without enabling it first (SEC-32); such a membership is not in the pending
+  list. So disabling an invitation does not stop someone with `members.invite` from withdrawing it and inviting the address again. An accepted or never-invited membership is `409` `invitation_not_pending`, another
   tenant's or an unknown one `404`. Audited as `auth.invitation.revoked`.
   **Only an active Owner can withdraw an Owner's invitation** (`403` `owner_role_restricted`, nothing is removed; SEC-20).
 - **Expiry and seats.** An invitation past `expires_at` (never accepted) holds no seat: `SeatHolders` leaves its membership out of every
@@ -448,7 +448,7 @@ Flow of `ResendAsync`: lock the membership row (`FOR UPDATE`); not found `NotFou
 refuse with `NoSeatAvailable`; otherwise replace `token_hash`, `expires_at`, `last_sent_at` on the
 same invitation row, enqueue the email, audit, save, commit. Simultaneous resends send one email (the row lock).
 
-Flow of `RevokeAsync`: find the membership's user and lock that user row (`LockUserAsync`, as accepting does, so the two take turns); lock the tenant row (`FOR NO KEY UPDATE`, so it takes turns with role and status changes); lock the membership row (`FOR UPDATE`); not found `NotFound`; if not `Invited` or no unused invitation, `NotPending`;
+Flow of `RevokeAsync`: find the membership's user and lock that user row (`LockUserAsync`, as accepting does, so the two take turns); lock the tenant row (`FOR NO KEY UPDATE`, so it takes turns with role and status changes); lock the membership row (`FOR UPDATE`); not found `NotFound`; if neither `Invited` nor `Disabled`, or no unused invitation, `NotPending`;
 if the membership holds the built-in Owner role and the caller is not an Active Owner of this tenant, `OwnerRoleRestricted`; delete the invitations, `membership_roles`, `application_access` and the membership (children first: the foreign keys restrict); delete the
 user if it has no password and no other membership; audit `auth.invitation.revoked`; save, commit. Revoke and accept take the same row
 lock, so they cannot both win.
