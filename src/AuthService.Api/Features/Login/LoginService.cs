@@ -51,9 +51,8 @@ public sealed class LoginService(
         {
             passwordHasher.VerifyHashedPassword(DummyUser, DummyHash, password);
 
-            // Nobody to name, and the email that was tried is not recorded. Not cancellable: hanging up during the check must
-            // not keep the attempt out of the audit log (SEC-54).
-            await RecordFailureAsync(AuditActor.Anonymous, "unknown_account", CancellationToken.None);
+            // Nobody to name, and the email that was tried is not recorded.
+            await RecordFailureAsync(AuditActor.Anonymous, "unknown_account");
             return new LoginResult.InvalidCredentials();
         }
 
@@ -63,7 +62,7 @@ public sealed class LoginService(
         if (user.LockedUntil is { } lockedUntil && lockedUntil > now)
         {
             passwordHasher.VerifyHashedPassword(DummyUser, DummyHash, password);
-            await RecordFailureAsync(AuditActor.User(user.Id), "account_locked", CancellationToken.None);
+            await RecordFailureAsync(AuditActor.User(user.Id), "account_locked");
             return new LoginResult.InvalidCredentials();
         }
 
@@ -78,9 +77,9 @@ public sealed class LoginService(
         await db.LockUserAsync(user.Id, cancellationToken);
 
         var current = await ReadUnderLockAsync(user.Id, cancellationToken);
-        if (await RefuseIfOvertakenAsync(user.Id, current, user.PasswordHash, now, cancellationToken))
+        if (await RefuseIfOvertakenAsync(user.Id, current, user.PasswordHash, now))
         {
-            await transaction.CommitAsync(cancellationToken);
+            await transaction.CommitAsync(CancellationToken.None);
             return new LoginResult.InvalidCredentials();
         }
 
@@ -101,15 +100,15 @@ public sealed class LoginService(
 
         if (AccountAccess.IsDisabled(await db.ListAcceptedStatusesAsync(user.Id, cancellationToken)))
         {
-            await RecordFailureAsync(AuditActor.User(user.Id), "account_disabled", cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            await RecordFailureAsync(AuditActor.User(user.Id), "account_disabled");
+            await transaction.CommitAsync(CancellationToken.None);
             return new LoginResult.AccountDisabled();
         }
 
         if (user.EmailVerifiedAt is null)
         {
-            await RecordFailureAsync(AuditActor.User(user.Id), "email_not_verified", cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            await RecordFailureAsync(AuditActor.User(user.Id), "email_not_verified");
+            await transaction.CommitAsync(CancellationToken.None);
             return new LoginResult.EmailNotVerified();
         }
 
@@ -144,20 +143,19 @@ public sealed class LoginService(
     /// Refuses, and records why, an attempt whose check no longer says anything about the account. Right and wrong passwords both
     /// come through here, so under a fresh lock they leave the same trace and neither is counted.
     /// </summary>
-    private async Task<bool> RefuseIfOvertakenAsync(
-        Guid userId, LockedState current, string checkedHash, DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task<bool> RefuseIfOvertakenAsync(Guid userId, LockedState current, string checkedHash, DateTimeOffset now)
     {
         // Wrong passwords sent alongside this one may have locked the account meanwhile (SEC-18). The lock stays as it is.
         if (current.LockedUntil is { } lockedMeanwhile && lockedMeanwhile > now)
         {
-            await RecordFailureAsync(AuditActor.User(userId), "account_locked", cancellationToken);
+            await RecordFailureAsync(AuditActor.User(userId), "account_locked");
             return true;
         }
 
         // If the password has been reset since, the one entered was checked against an old one.
         if (!string.Equals(current.PasswordHash, checkedHash, StringComparison.Ordinal))
         {
-            await RecordFailureAsync(AuditActor.User(userId), "password_changed", cancellationToken);
+            await RecordFailureAsync(AuditActor.User(userId), "password_changed");
             return true;
         }
 
@@ -175,7 +173,7 @@ public sealed class LoginService(
         await db.LockUserAsync(userId, cancellationToken);
 
         var current = await ReadUnderLockAsync(userId, cancellationToken);
-        if (await RefuseIfOvertakenAsync(userId, current, checkedHash, now, cancellationToken))
+        if (await RefuseIfOvertakenAsync(userId, current, checkedHash, now))
         {
             await transaction.CommitAsync(cancellationToken);
             return;
@@ -199,7 +197,7 @@ public sealed class LoginService(
             audit.Record(AuditActions.AccountLocked, AuditActor.User(userId), detail: "too_many_failed_logins");
         }
 
-        await RecordFailureAsync(AuditActor.User(userId), "wrong_password", cancellationToken);
+        await RecordFailureAsync(AuditActor.User(userId), "wrong_password");
         await transaction.CommitAsync(cancellationToken);
 
         if (startsLock)
@@ -211,11 +209,14 @@ public sealed class LoginService(
         }
     }
 
-    /// <summary>Records a refused login, and saves it with anything else waiting to be saved.</summary>
-    private async Task RecordFailureAsync(AuditActor actor, string detail, CancellationToken cancellationToken)
+    /// <summary>
+    /// Records a refused login, and saves it with anything else waiting to be saved. The save is not cancellable (SEC-54, SEC-59),
+    /// and a caller with a transaction open commits it the same way.
+    /// </summary>
+    private async Task RecordFailureAsync(AuditActor actor, string detail)
     {
         audit.Record(AuditActions.LoginFailed, actor, detail: detail);
         metrics.RecordLoginFailure(detail);
-        await db.SaveChangesAsync(cancellationToken);
+        await db.SaveChangesAsync(CancellationToken.None);
     }
 }
