@@ -169,7 +169,7 @@ public static class ConsoleEndpoints
             return Results.Redirect(page);
         }
 
-        var known = problem.Code is "invitation_not_pending" or "not_found";
+        var known = problem.Code is "invitation_not_pending" or "not_found" or "owner_role_restricted";
         var code = known ? problem.Code : problem.Status == StatusCodes.Status403Forbidden ? "forbidden" : "unavailable";
         return Results.Redirect($"{page}?error={code}&m={membershipId}");
     }

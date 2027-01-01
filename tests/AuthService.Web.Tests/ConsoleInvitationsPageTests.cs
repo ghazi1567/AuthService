@@ -225,6 +225,7 @@ public sealed class ConsoleInvitationsPageTests
     [InlineData(HttpStatusCode.Conflict, "invitation_not_pending", "invitation_not_pending", "nothing to resend or withdraw")]
     [InlineData(HttpStatusCode.NotFound, "not_found", "not_found", "The list below is up to date.")]
     [InlineData(HttpStatusCode.Forbidden, "something_else", "forbidden", "permission")]
+    [InlineData(HttpStatusCode.Forbidden, "owner_role_restricted", "owner_role_restricted", "Only an Owner can withdraw an Owner")]
     [InlineData(HttpStatusCode.InternalServerError, "something_else", "unavailable", "Nothing was changed")]
     public async Task EachRefusalWhenWithdrawingIsExplained(HttpStatusCode status, string code, string expectedCode, string expectedText)
     {

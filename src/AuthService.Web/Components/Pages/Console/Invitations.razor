@@ -92,6 +92,11 @@ else
                 <p class="alert-body">The list below is up to date.</p>
             </AlertBanner>
             break;
+        case (_, "owner_role_restricted"):
+            <AlertBanner Kind="AlertKind.Error" Title="Only an Owner can do that" Class="auth-alert">
+                <p class="alert-body">Only an Owner can withdraw an Owner's invitation. Nothing was changed.</p>
+            </AlertBanner>
+            break;
         case (_, "forbidden"):
             <AlertBanner Kind="AlertKind.Error" Title="You don't have permission to do that" Class="auth-alert">
                 <p class="alert-body">You need the 'Members · Full access' permission to invite people.</p>
