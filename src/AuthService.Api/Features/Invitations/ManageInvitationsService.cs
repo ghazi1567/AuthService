@@ -52,6 +52,9 @@ public abstract record RevokeInvitationResult
 
     /// <summary>The person has already accepted, or the membership was never an open invitation.</summary>
     public sealed record NotPending : RevokeInvitationResult;
+
+    /// <summary>It is an Owner's invitation, and the caller is not an active Owner.</summary>
+    public sealed record OwnerRoleRestricted : RevokeInvitationResult;
 }
 
 /// <summary>
@@ -231,6 +234,10 @@ public sealed class ManageInvitationsService(
 
         await db.LockUserAsync(userId.Value, cancellationToken);
 
+        // Then the tenant, as role and status changes do, so who is an Owner holds still until the delete is committed (SEC-20).
+        // NO KEY: inserts that only reference the tenant do not wait for it, so it cannot deadlock with a request that makes one.
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM tenants WHERE id = {tenantId} FOR NO KEY UPDATE", cancellationToken);
+
         // The same row lock as resending and accepting, so a revoke and an acceptance at the same moment cannot both win.
         var membership = await db.TenantMemberships
             .FromSqlInterpolated($"SELECT * FROM tenant_memberships WHERE id = {membershipId} AND tenant_id = {tenantId} FOR UPDATE")
@@ -248,6 +255,17 @@ public sealed class ManageInvitationsService(
         if (!pending)
         {
             return new RevokeInvitationResult.NotPending();
+        }
+
+        var targetIsOwner = await (
+            from assignment in db.MembershipRoles
+            join role in db.Roles on new { assignment.TenantId, assignment.RoleId } equals new { role.TenantId, RoleId = role.Id }
+            where assignment.TenantId == tenantId && assignment.MembershipId == membershipId && role.IsBuiltIn && role.Name == Role.OwnerName
+            select assignment.Id)
+            .AnyAsync(cancellationToken);
+        if (targetIsOwner && !await IsActiveOwnerAsync(tenantId, callerUserId, cancellationToken))
+        {
+            return new RevokeInvitationResult.OwnerRoleRestricted();
         }
 
         // Children first (the foreign keys restrict), then the membership itself.
@@ -273,6 +291,15 @@ public sealed class ManageInvitationsService(
 
         return new RevokeInvitationResult.Revoked();
     }
+
+    private Task<bool> IsActiveOwnerAsync(Guid tenantId, Guid userId, CancellationToken cancellationToken) =>
+        (from assignment in db.MembershipRoles
+         join role in db.Roles on new { assignment.TenantId, assignment.RoleId } equals new { role.TenantId, RoleId = role.Id }
+         join membership in db.TenantMemberships on new { assignment.TenantId, assignment.MembershipId } equals new { membership.TenantId, MembershipId = membership.Id }
+         where assignment.TenantId == tenantId && role.IsBuiltIn && role.Name == Role.OwnerName
+             && membership.UserId == userId && membership.Status == MembershipStatus.Active
+         select assignment.Id)
+        .AnyAsync(cancellationToken);
 
     /// <summary>
     /// The keys of the products that cannot take this membership's seat back, checked under the same row locks as inviting. The membership

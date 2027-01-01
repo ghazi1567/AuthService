@@ -129,6 +129,9 @@ public static class InvitationEndpoints
             RevokeInvitationResult.NotPending => ApiProblem.Create(StatusCodes.Status409Conflict, "invitation_not_pending", "Not waiting to be accepted",
                 "This person has already accepted, or was not invited."),
 
+            RevokeInvitationResult.OwnerRoleRestricted => ApiProblem.Create(StatusCodes.Status403Forbidden, "owner_role_restricted", "Owner role restricted",
+                "Only an Owner can withdraw an Owner's invitation."),
+
             _ => ApiProblem.Create(StatusCodes.Status404NotFound, "not_found", "Not found", "No such invitation in this tenant."),
         };
     }
