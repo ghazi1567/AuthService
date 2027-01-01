@@ -58,8 +58,9 @@ public sealed class AcceptInvitationService(
         }
 
         var membership = await db.TenantMemberships.AsNoTracking()
-            .SingleAsync(candidate => candidate.TenantId == invitation.TenantId && candidate.Id == invitation.MembershipId, cancellationToken);
-        if (membership.Status != MembershipStatus.Invited)
+            .SingleOrDefaultAsync(candidate => candidate.TenantId == invitation.TenantId && candidate.Id == invitation.MembershipId, cancellationToken);
+        // Null when the invitation was withdrawn since it was read.
+        if (membership is null || membership.Status != MembershipStatus.Invited)
         {
             return new AcceptInvitationResult.Gone();
         }
@@ -109,6 +110,17 @@ public sealed class AcceptInvitationService(
         if (!stillOpen)
         {
             return new AcceptInvitationResult.Gone();
+        }
+
+        // Asked again, because a suspension may have landed while the password was hashed (SEC-38). The share lock holds off one that
+        // starts now until this acceptance has committed, and waits for one still being saved.
+        var tenant = await db.Tenants
+            .FromSqlInterpolated($"SELECT * FROM tenants WHERE id = {membership.TenantId} FOR SHARE")
+            .AsNoTracking()
+            .SingleAsync(cancellationToken);
+        if (tenant.Status == TenantStatus.Suspended)
+        {
+            return new AcceptInvitationResult.TenantSuspended();
         }
 
         user = await db.Users.SingleAsync(candidate => candidate.Id == membership.UserId, cancellationToken);

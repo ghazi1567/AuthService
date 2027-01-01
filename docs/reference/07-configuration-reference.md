@@ -58,7 +58,7 @@ Rules that matter:
 - **Startup checks.** The API stops at startup, with an exception that names the setting, for: a missing connection string, a missing or
   malformed key-encryption key (outside Development and Testing), a missing or unsupported email provider, an incomplete Brevo setup, a bad
   `Auth:Proxy`, `Observability:AllowedNetworks` or `Auth:RateLimit` value, a rate limit or window below 1, a rate-limit window or cleanup
-  interval above its maximum, or `Auth:LoginProtection:MaxFailedAttempts` or `LockoutMinutes` outside its accepted range. The web console stops for a missing or malformed
+  interval above its maximum, an `Auth:Tokens:SigningKeyRefreshSeconds` above 86400, or `Auth:LoginProtection:MaxFailedAttempts` or `LockoutMinutes` outside its accepted range. The web console stops for a missing or malformed
   `AuthService:Api:BaseUrl`, a bad `AuthService:Proxy`, or a bad `AuthService:Session` value. Most other numeric settings are **not validated**, so
   a nonsense value (zero, negative) is accepted silently.
 
@@ -88,7 +88,7 @@ Secrets in this document: `Auth:Tokens:KeyEncryptionKey`, `Email:BrevoApiKey`, t
 
 ## Tokens and keys
 
-Bound to `Auth:Tokens` (`IdentityTokenOptions`), plus two grace periods that follow the same pattern. None of these is validated.
+Bound to `Auth:Tokens` (`IdentityTokenOptions`), plus two grace periods that follow the same pattern. Only the maximum of `SigningKeyRefreshSeconds` is checked.
 
 | Setting (colon / environment) | Default | Required | What it controls and what changes if it differs | Danger |
 |---|---|---|---|---|
@@ -100,7 +100,7 @@ Bound to `Auth:Tokens` (`IdentityTokenOptions`), plus two grace periods that fol
 | `Auth:Tokens:SigningKeyRotationDays` | `90` | No | How long one signing key signs before the next takes over | Very short values rotate constantly; products cache the JWKS |
 | `Auth:Tokens:SigningKeyPrePublishHours` | `24` | No | A new key is published this long before it signs, so products learn it first | If shorter than a product's JWKS cache (`KeyCacheMinutes`, 10 minutes by default in the package), a product can see a signature from a key it has not fetched |
 | `Auth:Tokens:SigningKeyPostRetireHours` | `24` | No | A retired key stays published this long so already-issued tokens still validate | Shorter than the longest token lifetime makes valid tokens fail |
-| `Auth:Tokens:SigningKeyRefreshSeconds` | `60` | No | How often each instance reloads keys from the database and checks if it is time to rotate (`SigningKeyWorker`; minimum 1) | Larger values delay one instance learning a key published by another |
+| `Auth:Tokens:SigningKeyRefreshSeconds` | `60` | No | How often each instance reloads keys from the database and checks if it is time to rotate (`SigningKeyWorker`). Accepted: up to 86400 (one day); anything higher stops startup, naming the setting. Below 1 is read as 1 | Larger values delay one instance learning a key published by another |
 | `Auth:Applications:SecretGraceHours` / `Auth__Applications__SecretGraceHours` | `24` | No | How long a product's old client secret keeps working after rotation, unless the rotation asks for another time | Longer means a leaked old secret works longer |
 | `Auth:ApiKeys:RotationGraceHours` / `Auth__ApiKeys__RotationGraceHours` | `24` | No | How long an API key keeps working after it is rotated out, unless the rotation request gives `graceHours` | Same |
 

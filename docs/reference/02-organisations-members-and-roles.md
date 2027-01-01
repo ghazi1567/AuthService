@@ -42,9 +42,10 @@ Rules:
 - **Tenant, Owner role and membership are created in one transaction** (`TenantProvisioning.AddTenantWithOwner`), the same code signup
   uses, so the two paths cannot create tenants differently. A failure part-way leaves nothing behind (test
   `AUTH_TC34_FailureAfterTheTenantRowIsCreatedRollsEverythingBack`).
-- **A person whose every membership is Disabled cannot create an organisation** (`403` `account_disabled`). Without this, a token
+- **A person whose every accepted membership is Disabled cannot create an organisation** (`403` `account_disabled`). Without this, a token
   issued before the person was disabled could be used to give them a fresh Active membership. `AccountAccess.IsDisabled` is true only
-  when the person has at least one membership and all are Disabled. An Invited-only person is not "disabled".
+  when the person has at least one accepted membership and all accepted ones are Disabled. An invitation nobody accepted, `Invited` or
+  `Disabled`, is not counted (SEC-34).
 - **Names are not unique** and there is no cap on how many organisations one person can own. Creating them is limited to 10 an hour per
   person (`Auth:RateLimit:CreateTenantUserLimit`, policy `create-tenant`, SEC-04).
 - **Reading the profile (TEN-05).** `GET /api/auth/tenant/me` returns `{id, name, status, createdAt}` for the tenant in the token's
@@ -63,7 +64,7 @@ Rules:
     `tenant_access_denied` for anyone else.
   - Subscribing the tenant to a product (`SubscribeTenantService`) and a product changing its seat limit (`SeatLimitService`): `409` `tenant_suspended`.
   - Accepting an invitation (`AcceptInvitationService`): `403` `tenant_suspended`, checked before the link is claimed or a password hashed,
-    so the link keeps working after reactivation.
+    so the link keeps working after reactivation. It is asked again inside the transaction, under a share lock on the tenant row (SEC-38).
   - API keys: `ApiKeyValidationService` treats a key of a suspended tenant as invalid (`401` `invalid_api_key`).
 - **What `Suspended` does not block.** Login and refresh still work (the person is not suspended, their organisation is). A product can still
   suspend or cancel its own subscription, which only takes access away. Creating another organisation still works.
@@ -90,7 +91,7 @@ Flow of `POST /api/auth/tenants`:
 2. `CreateTenantAsync` trims `TenantName`; empty gives a `400` validation problem (field `TenantName`, "Tenant name is required."),
    over 200 characters gives "Tenant name must be at most 200 characters."
 3. `CreateTenantService.CreateAsync` checks the user still exists (otherwise `401` `unauthorized`), loads the user's membership
-   statuses and refuses with `AccountDisabled` if `AccountAccess.IsDisabled`.
+   statuses of the accepted memberships and refuses with `AccountDisabled` if `AccountAccess.IsDisabled`.
 4. `db.AddTenantWithOwner` adds four rows in memory: `Tenant` (Active), `TenantMembership` (Active), `Role` (name `Owner`,
    `IsBuiltIn = true`), `MembershipRole` (links them). Ids are `Guid.CreateVersion7()`.
 5. `audit.Record(AuditActions.TenantCreated, AuditActor.User(userId), tenantId)` and one `SaveChangesAsync` commit everything.
@@ -129,7 +130,7 @@ What the caller sees:
 | Product token or service token on `POST /api/auth/tenants` | `403`, empty body (default authorization failure) |
 | Blank or over-long `tenantName` | `400` validation problem, field `TenantName` |
 | Token valid but the user row is gone | `401` `unauthorized` |
-| Every membership Disabled | `403` `account_disabled` |
+| Every accepted membership Disabled | `403` `account_disabled` |
 | `GET /api/auth/tenant/me` with an identity token, a product token for another product, or a service token | `403`, empty body |
 | `GET /api/auth/tenant/me` and the tenant row is missing | `404` `tenant_not_found` (cannot normally happen, memberships have a restricted foreign key) |
 
@@ -152,7 +153,7 @@ Likely causes and how to confirm:
 | Symptom | Cause | Confirm |
 |---|---|---|
 | `403` `tenant_suspended` on exchange, or `401` `tenant_suspended` on a tenant-admin call | `tenants.status = 'Suspended'` | `SELECT id, name, status FROM tenants WHERE id = '<tenant>';` and the audit log: `auth.tenant.suspended` (detail = the reason code) |
-| Person cannot create an organisation, `account_disabled` | All their memberships Disabled | `SELECT tenant_id, status FROM tenant_memberships WHERE user_id = '<user>';` |
+| Person cannot create an organisation, `account_disabled` | All their accepted memberships Disabled | `SELECT tenant_id, status FROM tenant_memberships WHERE user_id = '<user>';` |
 | New organisation has no Owner role | Not possible through the code path (one transaction). Suspect manual SQL. | `SELECT id, name, is_built_in FROM roles WHERE tenant_id = '<tenant>';` |
 | `500` on create | Database down, or a migration missing | Readiness endpoint, `__EFMigrationsHistory` (migrations are applied explicitly, never on startup) |
 
@@ -217,8 +218,10 @@ Rules:
   the caller to be an Active Owner (`403` `owner_role_restricted`). Disabling an *Active* Owner also needs another Active Owner (`409`
   `last_owner`). Disabled and Invited Owners do not count as Owners for this.
 - **A disabled member cannot get a token for this tenant**: the next exchange is refused. Tokens already issued run until they expire.
-- **Person-level effect:** a person all of whose memberships are Disabled counts as a disabled account (`AccountAccess.IsDisabled`)
-  and cannot log in or refresh a session (part 1).
+- **Person-level effect:** a person all of whose accepted memberships are Disabled counts as a disabled account
+  (`AccountAccess.IsDisabled`) and cannot log in or refresh a session (part 1). Never-accepted invitations are not counted (SEC-34), so
+  disabling one does not block the person. A person who is disabled this way cannot sign in, so they also cannot accept a pending
+  invitation from another organisation: an existing account has to be logged in to accept.
 
 The list (`GET /api/auth/tenants/me/members`) returns, per person, `{membershipId, email, displayName, status, roles[{id,name}],
 applications[{applicationId, applicationKey}], createdAt}`, ordered by email then membership id. Invited and Disabled people are
@@ -393,6 +396,7 @@ Rules:
   invited again (a membership that stayed would make that `409` `already_member`). A user with no password and no other membership is
   deleted too. It works on an expired invitation. An accepted or never-invited membership is `409` `invitation_not_pending`, another
   tenant's or an unknown one `404`. Audited as `auth.invitation.revoked`.
+  **Only an active Owner can withdraw an Owner's invitation** (`403` `owner_role_restricted`, nothing is removed; SEC-20).
 - **Expiry and seats.** An invitation past `expires_at` (never accepted) holds no seat: `SeatHolders` leaves its membership out of every
   seat count, with no worker (decision 0012). It stays in the list flagged `isExpired`.
 - **Accepting.** `POST /api/auth/invitations/accept` with `{"token", "password"}`. No login is needed for a new person.
@@ -444,8 +448,8 @@ Flow of `ResendAsync`: lock the membership row (`FOR UPDATE`); not found `NotFou
 refuse with `NoSeatAvailable`; otherwise replace `token_hash`, `expires_at`, `last_sent_at` on the
 same invitation row, enqueue the email, audit, save, commit. Simultaneous resends send one email (the row lock).
 
-Flow of `RevokeAsync`: find the membership's user and lock that user row (`LockUserAsync`, as accepting does, so the two take turns); lock the membership row (`FOR UPDATE`); not found `NotFound`; if not `Invited` or no unused invitation, `NotPending`;
-delete the invitations, `membership_roles`, `application_access` and the membership (children first: the foreign keys restrict); delete the
+Flow of `RevokeAsync`: find the membership's user and lock that user row (`LockUserAsync`, as accepting does, so the two take turns); lock the tenant row (`FOR NO KEY UPDATE`, so it takes turns with role and status changes); lock the membership row (`FOR UPDATE`); not found `NotFound`; if not `Invited` or no unused invitation, `NotPending`;
+if the membership holds the built-in Owner role and the caller is not an Active Owner of this tenant, `OwnerRoleRestricted`; delete the invitations, `membership_roles`, `application_access` and the membership (children first: the foreign keys restrict); delete the
 user if it has no password and no other membership; audit `auth.invitation.revoked`; save, commit. Revoke and accept take the same row
 lock, so they cannot both win.
 
@@ -457,11 +461,12 @@ Anyone who keeps their account keeps their tokens. Tests: `Ten08/WithdrawalWithT
 Flow of `AcceptAsync`:
 
 1. Hash the token and find the invitation by `token_hash`. Missing, `used_at` set, or `expires_at <= now`: `Gone`.
-2. Load the membership; not `Invited`: `Gone`. Tenant suspended: `TenantSuspended`. Load the user; gone (withdrawn meanwhile): `Gone`.
+2. Load the membership; missing (withdrawn meanwhile) or not `Invited`: `Gone`. Tenant suspended: `TenantSuspended`. Load the user; gone (withdrawn meanwhile): `Gone`.
 3. No password yet: validate the new one (`PasswordPolicy.Validate`) and hash it **before** the transaction. These first reads only
    decide whether to hash.
 4. In a transaction, lock the user row (`LockUserAsync`), take a fresh time and read again (SEC-19): the invitation (same
-   `token_hash`, unused, not expired) and the membership (`Invited`), else `Gone`; then the user's password.
+   `token_hash`, unused, not expired) and the membership (`Invited`), else `Gone`; then the tenant row `FOR SHARE`, `TenantSuspended`
+   if it is suspended (SEC-38: a suspension waits for this acceptance, or is seen by it); then the user's password.
 5. A person who has a password (including one set by a reset while this request ran) must be logged in as that user and send no
    password: `LoginRequired`, `WrongUser` or `PasswordNotAllowed`. Nothing is written.
 6. Claim the invitation with `UPDATE ... SET used_at = now WHERE id = ... AND token_hash = ... AND used_at IS NULL AND expires_at > now`;
@@ -514,7 +519,7 @@ What the caller sees:
 | Missing `members.invite`/`members.read`, wrong token type | `403`, empty body |
 | Bad email, role count outside 1 to 10, more than 20 products | `400` validation problem, fields `Email`, `RoleIds`, `ApplicationIds` |
 | Role of another tenant or unknown | `404` `not_found` |
-| Non-Owner invites an Owner | `403` `owner_role_restricted` |
+| Non-Owner invites an Owner, or withdraws an Owner's invitation | `403` `owner_role_restricted` |
 | Email already in this tenant (any status, any case) | `409` `already_member` |
 | Product not actively subscribed | `400` `application_not_subscribed` |
 | Product full | `409` `no_seat_available` (message lists keys) |
@@ -1107,7 +1112,7 @@ WHERE x.tenant_id = '<tenant>' AND x.application_id = '<application>' ORDER BY u
 | Suspended organisation cannot open its console | `tenants.status = 'Suspended'`, exchange returns `tenant_suspended` | `TokenExchangeService`, `ActiveTenantHandler`; `tenants` | `SELECT status FROM tenants`; the audit log for who and why; reactivate in the platform console (Organisations) |
 | Delete role fails `role_in_use` | Someone (even a disabled member) still holds it | `ManageRolesService.DeleteAsync`; `membership_roles` | Roles query `holders` column |
 | Cannot rename or delete the Owner role | By design | `ManageRolesService` (`OwnerRoleImmutable`) | None; create a custom role instead |
-| Creating an organisation returns `account_disabled` | Every membership of the person is Disabled | `CreateTenantService`; `AccountAccess.IsDisabled` | `tenant_memberships` for the user |
+| Creating an organisation returns `account_disabled` | Every accepted membership of the person is Disabled | `CreateTenantService`; `AccountAccess.IsDisabled` | `tenant_memberships` for the user |
 | Resend returns 429 `resend_too_soon` | Within `Auth:Invitations:ResendCooldownSeconds` of the last send | `ManageInvitationsService.ResendAsync` | `Retry-After` header; `invitations.last_sent_at` |
 | Every tenant admin call returns 401 | Token invalid: signature/issuer/expiry, signing keys, clock | `IdentityAuthentication`; `Auth:Tokens:Issuer`; JWKS | Token `exp`, `iss`; server clock; the tokens part of this reference |
 

@@ -127,6 +127,12 @@ public sealed class EmailVerificationService(
             return;
         }
 
+        // Requests for one account take turns, so those arriving together cannot each pass the cooldown (SEC-46). An advisory lock,
+        // not the user row, so asking for links does not hold up sign-in.
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({"email-verification:" + user.Id}, 0))", cancellationToken);
+
         var now = timeProvider.GetUtcNow();
         var since = now - TimeSpan.FromSeconds(options.Value.ResendCooldownSeconds);
         if (await db.EmailVerificationTokens.AnyAsync(token => token.UserId == user.Id && token.CreatedAt > since, cancellationToken))
@@ -139,6 +145,7 @@ public sealed class EmailVerificationService(
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
         }
         catch (DbUpdateException exception) when (exception.IsForeignKeyViolation())
         {
