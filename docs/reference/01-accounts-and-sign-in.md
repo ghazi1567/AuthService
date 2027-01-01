@@ -296,7 +296,7 @@ Flow (`LoginService.LoginAsync`):
 1. The endpoint rejects a blank email or an empty password with 400, then calls `EmailNormalizer.Normalize` on the email.
 2. Look up the user by `email`. If there is no user, or `password_hash` is null: run `VerifyHashedPassword` against `DummyHash`, record `auth.login.failed` with detail `unknown_account` (actor `Anonymous`, the email is not recorded) and return `InvalidCredentials`.
 3. If `locked_until > now`: run the dummy hash check, record `auth.login.failed` with detail `account_locked` and return `InvalidCredentials`. The attempt is not counted.
-4. Verify the password with `IPasswordHasher<User>`. On failure call `RegisterFailureAsync` (section 4) and return `InvalidCredentials`.
+4. Verify the password with `IPasswordHasher<User>`. On failure call `RegisterFailureAsync` (section 4), which counts it only if no lock has started and the password is unchanged, and return `InvalidCredentials`.
 5. On success, begin a transaction, lock the user row (`LockUserAsync`, see [Refresh tokens](#refresh-tokens)) and read `password_hash`, `failed_login_count` and `locked_until` again. The steps below run under that lock and each one commits.
 6. If `locked_until > now`, wrong passwords locked the account while this one was being checked (SEC-18): record `auth.login.failed` detail `account_locked` and return `InvalidCredentials`. The lock stays.
 7. If `password_hash` is no longer the one checked in step 4, the password was reset in the meantime: record `auth.login.failed` detail `password_changed` and return `InvalidCredentials`. The attempt is not counted towards a lock.
@@ -403,12 +403,12 @@ Rules:
 | `POST /api/auth/login` | None | `LoginEndpoints.LoginAsync` | `LoginService.RegisterFailureAsync` | Counts a wrong password and locks on the limit. |
 | (middleware, every limited endpoint) | n/a | `SharedRateLimitMiddleware.InvokeAsync` (`src/AuthService.Api/RateLimiting/SharedRateLimit.cs`) | `RateLimitPolicies.Resolve`, `IRateLimitStore.HitAsync` | Counts the request under a key made of the policy name `login` and the client IP address (IPv6: its /64), and answers 429 or 503 before the handler runs. |
 
-Per-account flow (`LoginService.RegisterFailureAsync`):
+Per-account flow (`LoginService.RegisterFailureAsync`), all in one transaction (SEC-40). It does not stop if the caller hangs up:
 
-1. One `UPDATE users` sets `failed_login_count` to `0` if `failed_login_count + 1 >= MaxFailedAttempts`, otherwise `+ 1`, and in the same statement sets `locked_until` to `now + LockoutMinutes` when the limit is reached. Doing both in SQL means simultaneous wrong passwords cannot be miscounted.
-2. Read `locked_until` back. Because PostgreSQL stores microseconds and .NET keeps finer ticks, the code compares with a tolerance of 1 ms to decide whether this call started a lock.
-3. Always record `auth.login.failed` (detail `wrong_password`) and count the metric. If a lock started, also record `auth.account.locked` (detail `too_many_failed_logins`) and log the warning below.
-4. `SaveChangesAsync`.
+1. Lock the user row (`LockUserAsync`) and read `password_hash`, `failed_login_count` and `locked_until` again. Simultaneous wrong passwords take turns here, so they cannot be miscounted.
+2. If `locked_until > now`, record `auth.login.failed` detail `account_locked`; if `password_hash` is no longer the one checked, detail `password_changed`. Either way commit and stop: nothing is counted. A right password refused for the same reasons takes these same steps.
+3. Otherwise one `UPDATE users` adds one to `failed_login_count`, or at `MaxFailedAttempts` sets it to `0` and `locked_until` to `now + LockoutMinutes`.
+4. Record `auth.login.failed` (detail `wrong_password`) and count the metric. If a lock started, also record `auth.account.locked` (detail `too_many_failed_logins`). Save and commit, then log the warning below.
 
 Per-IP flow: `SharedRateLimitMiddleware` runs after authentication and before authorization (`Program.cs`). It reads the endpoint's `SharedRateLimitMetadata`, builds the key from the policy name and `HttpContext.Connection.RemoteIpAddress` (an IPv6 address counts as its /64, see [05](05-platform-and-cross-cutting.md#rate-limiting)), and calls `PostgresRateLimitStore.HitAsync`, which does one `INSERT ... ON CONFLICT DO UPDATE` on `rate_limit_counters` (column `key_hash` is a SHA-256 of the key, so the address is not stored).
 
@@ -461,7 +461,7 @@ Likely production causes and how to confirm:
 ### Decisions and open questions
 
 - Locking counts consecutive wrong passwords for real accounts only. Unknown emails are not counted, so the lock state is never created for addresses that do not exist and cannot be used to test existence.
-- Counting is one atomic SQL statement; there is no read-modify-write race.
+- Counting reads the count and then writes it (SEC-40). That is safe only because the user row is locked first (`LockUserAsync`, see the lock order under [Refresh tokens](#refresh-tokens)): without the lock, simultaneous wrong passwords could be miscounted and slip past the limit.
 - A locked attempt still costs a password hash so response time does not reveal the lock.
 - **Risk:** targeted lock-out (above) is a denial-of-service against any known customer email. The per-IP limit does not help against a distributed attacker. Review whether to add an unlock path for support and some per-account backoff other than a fixed 15 minutes.
 - **Risk:** the per-IP limit protects nothing if `Auth:Proxy` is not set behind a proxy. It becomes a global limit of 20 logins per minute for the whole customer base.
@@ -508,11 +508,12 @@ Flow (`RefreshService.RefreshAsync`):
 6. `tokens.CreateRefreshToken(userId, familyId, now)`, add it, `SaveChangesAsync`, commit.
 7. `tokens.CreateAccessToken(userId, now)` and return.
 
-**Lock order (AUTH-288).** `LockUserAsync` runs `SELECT 1 FROM users WHERE id = ... FOR NO KEY UPDATE`. It is taken before any other row lock by the four flows below, and each takes only one user's lock, so they cannot deadlock with each other. A new flow that issues or revokes refresh tokens must do the same. `NO KEY` does not block inserts that only reference the user (a new reset link, for example). Email verification takes the same lock before its token. Withdrawing an invitation takes the full `FOR UPDATE` on the person it may remove, to block those inserts too (part 2).
+**Lock order (AUTH-288).** `LockUserAsync` runs `SELECT 1 FROM users WHERE id = ... FOR NO KEY UPDATE`. It is taken before any other row lock by the flows below, and each takes only one user's lock, so they cannot deadlock with each other. A new flow that issues or revokes refresh tokens must do the same. `NO KEY` does not block inserts that only reference the user (a new reset link, for example). Email verification takes the same lock before its token. Withdrawing an invitation takes the full `FOR UPDATE` on the person it may remove, to block those inserts too (part 2).
 
 | Flow | Locks, in order |
 |---|---|
 | Sign-in | user row, then inserts the refresh token |
+| Wrong password (SEC-40; issues no token) | user row, then updates that row (unless refused) and inserts the audit entries |
 | Refresh, and replay of a spent token | user row, then the family's refresh token rows |
 | Logout | user row, then the family's refresh token rows |
 | Password reset | user row, then the reset link, the person's refresh token rows and their other reset links |
