@@ -581,7 +581,7 @@ SELECT email, password_hash IS NULL AS no_password, email_verified_at FROM users
 | Link opens localhost | `Email:PublicBaseUrl` not set | Look at the link in the received mail |
 | Existing person gets 401 `login_required` | The email already has an account | Expected: they must log in first |
 | Existing person gets 403 `wrong_account` | Logged in as another email | Expected |
-| Invite says `already_member` for a former member | A Disabled membership still exists | `tenant_memberships` for the user; enable it instead |
+| Invite says `already_member` for a former member | A Disabled membership still exists | `tenant_memberships` for the user; enable it instead, or withdraw it if the invitation was never accepted |
 | Invite refused with `no_seat_available` | Product at `max_seats`, with Active members and invitations that have not yet expired | The seat query in the Memberships section; withdraw invitations that will not be accepted (an expired one already holds no seat) |
 | Resend `429` | Within the cooldown | `Retry-After` header |
 
@@ -1102,7 +1102,7 @@ WHERE x.tenant_id = '<tenant>' AND x.application_id = '<application>' ORDER BY u
 | Invitation link opens `localhost` | `Email:PublicBaseUrl` not set | `EmailTemplates.Link`; env `Email__PublicBaseUrl` | The link in the received mail |
 | Existing user accepting gets `login_required` or `wrong_account` | They must be logged in as the invited email | `InvitationEndpoints.AcceptAsync`, `LoggedInUserAsync` | Which account is signed in; a product token counts as nobody |
 | Invite says `no_seat_available` though few people work there | Pending (unexpired) invitations hold seats | `InviteUserService`; `SubscriptionResponses.SeatHolders` | Seat query; withdraw invitations that will not be accepted |
-| Invite refused `already_member` | A membership exists in any status, including Disabled | `InviteUserService.InviteAsync` | `tenant_memberships` for the user; enable instead of inviting |
+| Invite refused `already_member` | A membership exists in any status, including Disabled | `InviteUserService.InviteAsync` | `tenant_memberships` for the user; enable instead of inviting, or withdraw a never-accepted invitation first |
 | Member lost access (or still has access) after a role or status change | Token lifetime: old token valid until `Auth:Tokens:ProductTokenMinutes` (15); console caches it too | `TokenExchangeService`, `ConsoleTokenCache` | Wait 15 minutes; confirm in `membership_roles`/`tenant_memberships`; audit actions |
 | Roles not appearing on the Roles page | Wrong tenant in the token, missing `roles.read`, or the page cut at 10,000 | `ManageRolesService.ListAsync`; `AuthApiClient.GetAllAsync` | Roles query; token `tid` and `permissions` |
 | New permission not in the catalog or not grantable | Not in `BuiltInApplication.Permissions`, deployment not run, or product not Active-subscribed | `BuiltInApplicationSync`, `RoleGrantResolver` | Catalog query; subscription status |
