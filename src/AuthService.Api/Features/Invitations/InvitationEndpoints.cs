@@ -107,6 +107,10 @@ public static class InvitationEndpoints
                 return ApiProblem.Create(StatusCodes.Status409Conflict, "invitation_not_pending", "Not waiting to be accepted",
                     "This person has already accepted, or was not invited.");
 
+            case ResendInvitationResult.OwnerRoleRestricted:
+                return ApiProblem.Create(StatusCodes.Status403Forbidden, "owner_role_restricted", "Owner role restricted",
+                    "Only an Owner can resend an Owner's invitation.");
+
             case ResendInvitationResult.NoSeatAvailable full:
                 return ApiProblem.Create(StatusCodes.Status409Conflict, "no_seat_available", "No seat available",
                     $"This invitation has expired and its seats were given up. There is no free seat in: {string.Join(", ", full.ApplicationKeys)}.");

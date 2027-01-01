@@ -391,6 +391,8 @@ Rules:
   the same row** (the old link stops working at once) and a full new expiry, so it also revives an expired invitation, which takes its seats back: if a product it gives access to is full by now it is `409` `no_seat_available`
   and nothing is sent. Within
   **60 seconds** of the last send (`Auth:Invitations:ResendCooldownSeconds`) it is `429` `resend_too_soon` with a `Retry-After` header.
+  **Only an active Owner can resend an Owner's invitation** (`403` `owner_role_restricted`, the link and expiry stay as they were and nothing
+  is sent; SEC-50).
 - **Withdrawing.** `DELETE /api/auth/tenants/me/invitations/{membershipId}` needs `members.invite` at `Full` and answers `204`. It deletes the
   pending membership with its roles, access rows and invitation, so the link is `410` at once, the seats are free, and the address can be
   invited again (a membership that stayed would make that `409` `already_member`). A user with no password and no other membership is
@@ -418,7 +420,7 @@ Rules:
 |---|---|---|---|---|
 | `POST /api/auth/tenants/me/invitations` | Tenant-admin token, `members.invite` Full | `InvitationEndpoints.InviteAsync` | `InviteUserService.InviteAsync` | Creates user (if new), Invited membership, role links, seats, invitation, queued email. `201`. |
 | `GET /api/auth/tenants/me/invitations` | Tenant-admin token, `members.read` ReadOnly | `InvitationEndpoints.ListPendingAsync` | `ManageInvitationsService.ListPendingAsync` | Pending invitations, newest first, paged. |
-| `POST /api/auth/tenants/me/invitations/{membershipId:guid}/resend` | Tenant-admin token, `members.invite` Full | `InvitationEndpoints.ResendAsync` | `ManageInvitationsService.ResendAsync` | New token, new expiry, new email. `200`. `409` `no_seat_available` if it had expired and a product is full. |
+| `POST /api/auth/tenants/me/invitations/{membershipId:guid}/resend` | Tenant-admin token, `members.invite` Full | `InvitationEndpoints.ResendAsync` | `ManageInvitationsService.ResendAsync` | New token, new expiry, new email. `200`. `403` `owner_role_restricted` for an Owner's invitation unless the caller is an active Owner. `409` `no_seat_available` if it had expired and a product is full. |
 | `DELETE /api/auth/tenants/me/invitations/{membershipId:guid}` | Tenant-admin token, `members.invite` Full | `InvitationEndpoints.RevokeAsync` | `ManageInvitationsService.RevokeAsync` | Removes the pending membership (roles, access, invitation) and a user that exists only for it. `204`. |
 | `POST /api/auth/invitations/accept` | Anonymous (`AllowAnonymous`); an identity token is read if present | `InvitationEndpoints.AcceptAsync` | `AcceptInvitationService.AcceptAsync` | Activates the membership. `200` `{tenantId, membershipId}`. |
 
@@ -443,10 +445,10 @@ The email is sent later by the background worker (`EmailDispatcher` -> `EmailDel
 "You have been invited to <tenant name>", the link is `{Email:PublicBaseUrl}/accept-invitation?token=<token>`
 (`EmailTemplates.Render`, `Link`). The web page `AcceptInvitation.razor` reads the token and posts it to the API.
 
-Flow of `ResendAsync`: lock the membership row (`FOR UPDATE`); not found `NotFound`; if not `Invited` or no unused invitation,
-`NotPending`; if `now < last_sent_at + cooldown`, `TooSoon(seconds)`; if the invitation had expired, check each product with a limit under the subscription row lock (`FullProductsAsync`) and
+Flow of `ResendAsync`: lock the tenant row (`FOR NO KEY UPDATE`, so it takes turns with role and status changes); lock the membership row (`FOR UPDATE`); not found `NotFound`; if not `Invited` or no unused invitation,
+`NotPending`; if the membership holds the built-in Owner role and the caller is not an Active Owner of this tenant, `OwnerRoleRestricted`; if `now < last_sent_at + cooldown`, `TooSoon(seconds)`; if the invitation had expired, check each product with a limit under the subscription row lock (`FullProductsAsync`) and
 refuse with `NoSeatAvailable`; otherwise replace `token_hash`, `expires_at`, `last_sent_at` on the
-same invitation row, enqueue the email, audit, save, commit. Simultaneous resends send one email (the row lock).
+same invitation row, enqueue the email, audit, save, commit. Simultaneous resends send one email (the row locks).
 
 Flow of `RevokeAsync`: find the membership's user and lock that user row (`LockUserAsync`, as accepting does, so the two take turns); lock the tenant row (`FOR NO KEY UPDATE`, so it takes turns with role and status changes); lock the membership row (`FOR UPDATE`); not found `NotFound`; if not `Invited` or no unused invitation, `NotPending`;
 if the membership holds the built-in Owner role and the caller is not an Active Owner of this tenant, `OwnerRoleRestricted`; delete the invitations, `membership_roles`, `application_access` and the membership (children first: the foreign keys restrict); delete the
@@ -519,7 +521,7 @@ What the caller sees:
 | Missing `members.invite`/`members.read`, wrong token type | `403`, empty body |
 | Bad email, role count outside 1 to 10, more than 20 products | `400` validation problem, fields `Email`, `RoleIds`, `ApplicationIds` |
 | Role of another tenant or unknown | `404` `not_found` |
-| Non-Owner invites an Owner, or withdraws an Owner's invitation | `403` `owner_role_restricted` |
+| Non-Owner invites an Owner, or resends or withdraws an Owner's invitation | `403` `owner_role_restricted` |
 | Email already in this tenant (any status, any case) | `409` `already_member` |
 | Product not actively subscribed | `400` `application_not_subscribed` |
 | Product full | `409` `no_seat_available` (message lists keys) |

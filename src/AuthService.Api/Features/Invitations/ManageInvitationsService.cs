@@ -41,6 +41,9 @@ public abstract record ResendInvitationResult
     /// take a seat that is not there. The keys name the full products.
     /// </summary>
     public sealed record NoSeatAvailable(IReadOnlyList<string> ApplicationKeys) : ResendInvitationResult;
+
+    /// <summary>It is an Owner's invitation, and the caller is not an active Owner.</summary>
+    public sealed record OwnerRoleRestricted : ResendInvitationResult;
 }
 
 public abstract record RevokeInvitationResult
@@ -139,6 +142,9 @@ public sealed class ManageInvitationsService(
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
+        // The tenant before the membership, as withdrawing does, so who is an Owner holds still until the new link is committed (SEC-50).
+        await LockTenantAsync(tenantId, cancellationToken);
+
         var membership = await db.TenantMemberships
             .FromSqlInterpolated($"SELECT * FROM tenant_memberships WHERE id = {membershipId} AND tenant_id = {tenantId} FOR UPDATE")
             .SingleOrDefaultAsync(cancellationToken);
@@ -156,6 +162,11 @@ public sealed class ManageInvitationsService(
         if (invitation is null)
         {
             return new ResendInvitationResult.NotPending();
+        }
+
+        if (await IsBeyondCallerAsync(tenantId, callerUserId, membershipId, cancellationToken))
+        {
+            return new ResendInvitationResult.OwnerRoleRestricted();
         }
 
         var now = timeProvider.GetUtcNow();
@@ -235,8 +246,7 @@ public sealed class ManageInvitationsService(
         await db.LockUserAsync(userId.Value, cancellationToken);
 
         // Then the tenant, as role and status changes do, so who is an Owner holds still until the delete is committed (SEC-20).
-        // NO KEY: inserts that only reference the tenant do not wait for it, so it cannot deadlock with a request that makes one.
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM tenants WHERE id = {tenantId} FOR NO KEY UPDATE", cancellationToken);
+        await LockTenantAsync(tenantId, cancellationToken);
 
         // The same row lock as resending and accepting, so a revoke and an acceptance at the same moment cannot both win.
         var membership = await db.TenantMemberships
@@ -257,13 +267,7 @@ public sealed class ManageInvitationsService(
             return new RevokeInvitationResult.NotPending();
         }
 
-        var targetIsOwner = await (
-            from assignment in db.MembershipRoles
-            join role in db.Roles on new { assignment.TenantId, assignment.RoleId } equals new { role.TenantId, RoleId = role.Id }
-            where assignment.TenantId == tenantId && assignment.MembershipId == membershipId && role.IsBuiltIn && role.Name == Role.OwnerName
-            select assignment.Id)
-            .AnyAsync(cancellationToken);
-        if (targetIsOwner && !await IsActiveOwnerAsync(tenantId, callerUserId, cancellationToken))
+        if (await IsBeyondCallerAsync(tenantId, callerUserId, membershipId, cancellationToken))
         {
             return new RevokeInvitationResult.OwnerRoleRestricted();
         }
@@ -290,6 +294,22 @@ public sealed class ManageInvitationsService(
         await transaction.CommitAsync(cancellationToken);
 
         return new RevokeInvitationResult.Revoked();
+    }
+
+    // NO KEY: inserts that only reference the tenant do not wait for it, so it cannot deadlock with a request that makes one.
+    private Task<int> LockTenantAsync(Guid tenantId, CancellationToken cancellationToken) =>
+        db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM tenants WHERE id = {tenantId} FOR NO KEY UPDATE", cancellationToken);
+
+    /// <summary>Only an active Owner may resend or withdraw an Owner's invitation. Call under <see cref="LockTenantAsync"/>.</summary>
+    private async Task<bool> IsBeyondCallerAsync(Guid tenantId, Guid callerUserId, Guid membershipId, CancellationToken cancellationToken)
+    {
+        var targetIsOwner = await (
+            from assignment in db.MembershipRoles
+            join role in db.Roles on new { assignment.TenantId, assignment.RoleId } equals new { role.TenantId, RoleId = role.Id }
+            where assignment.TenantId == tenantId && assignment.MembershipId == membershipId && role.IsBuiltIn && role.Name == Role.OwnerName
+            select assignment.Id)
+            .AnyAsync(cancellationToken);
+        return targetIsOwner && !await IsActiveOwnerAsync(tenantId, callerUserId, cancellationToken);
     }
 
     private Task<bool> IsActiveOwnerAsync(Guid tenantId, Guid userId, CancellationToken cancellationToken) =>
