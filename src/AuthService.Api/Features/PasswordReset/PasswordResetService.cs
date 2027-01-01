@@ -47,8 +47,7 @@ public sealed class PasswordResetService(
         // Requests for one account take turns, so those arriving together cannot each pass the cooldown (SEC-46). An advisory lock,
         // not the user row, so asking for links does not hold up sign-in.
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        await db.Database.ExecuteSqlInterpolatedAsync(
-            $"SELECT pg_advisory_xact_lock(hashtextextended({"password-reset:" + user.Id}, 0))", cancellationToken);
+        await LockResetLinksAsync(user.Id, cancellationToken);
 
         var now = timeProvider.GetUtcNow();
         var since = now - TimeSpan.FromSeconds(options.Value.RequestCooldownSeconds);
@@ -109,6 +108,9 @@ public sealed class PasswordResetService(
         // First, so that a refresh or sign-in already saving a token finishes before the sessions are revoked below.
         await db.LockUserAsync(user.Id, cancellationToken);
 
+        // Waits for a link that is being requested, so that it is visible when the other links are marked used below (SEC-53).
+        await LockResetLinksAsync(user.Id, cancellationToken);
+
         // Claim the link with one conditional update. If it is used twice at the same moment, the database lets one request
         // change the row; the other sees zero rows and is told the link is no longer valid.
         var claimed = await db.PasswordResetTokens
@@ -142,9 +144,9 @@ public sealed class PasswordResetService(
         // Whoever knew the old password, or held a session, is signed out everywhere.
         await db.RevokeAllRefreshTokensAsync(user.Id, now, cancellationToken);
 
-        // Any other reset link sent to this account is no longer needed.
+        // Any other reset link sent to this account is no longer needed. Expired ones cannot be used, and cleanup may be deleting them.
         await db.PasswordResetTokens
-            .Where(candidate => candidate.UserId == user.Id && candidate.UsedAt == null)
+            .Where(candidate => candidate.UserId == user.Id && candidate.UsedAt == null && candidate.ExpiresAt > now)
             .ExecuteUpdateAsync(setters => setters.SetProperty(candidate => candidate.UsedAt, now), cancellationToken);
 
         await transaction.CommitAsync(cancellationToken);
@@ -153,4 +155,9 @@ public sealed class PasswordResetService(
         logger.LogInformation("Password reset completed for account {UserId}; all its sessions were revoked.", user.Id);
         return ResetPasswordResult.Reset;
     }
+
+    /// <summary>Held to the end of the transaction. A reset takes it after the user row, never before.</summary>
+    private Task<int> LockResetLinksAsync(Guid userId, CancellationToken cancellationToken) =>
+        db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({"password-reset:" + userId}, 0))", cancellationToken);
 }
