@@ -64,7 +64,7 @@ Rules:
     `tenant_access_denied` for anyone else.
   - Subscribing the tenant to a product (`SubscribeTenantService`) and a product changing its seat limit (`SeatLimitService`): `409` `tenant_suspended`.
   - Accepting an invitation (`AcceptInvitationService`): `403` `tenant_suspended`, checked before the link is claimed or a password hashed,
-    so the link keeps working after reactivation.
+    so the link keeps working after reactivation. It is asked again inside the transaction, under a share lock on the tenant row (SEC-38).
   - API keys: `ApiKeyValidationService` treats a key of a suspended tenant as invalid (`401` `invalid_api_key`).
 - **What `Suspended` does not block.** Login and refresh still work (the person is not suspended, their organisation is). A product can still
   suspend or cancel its own subscription, which only takes access away. Creating another organisation still works.
@@ -461,11 +461,12 @@ Anyone who keeps their account keeps their tokens. Tests: `Ten08/WithdrawalWithT
 Flow of `AcceptAsync`:
 
 1. Hash the token and find the invitation by `token_hash`. Missing, `used_at` set, or `expires_at <= now`: `Gone`.
-2. Load the membership; not `Invited`: `Gone`. Tenant suspended: `TenantSuspended`. Load the user; gone (withdrawn meanwhile): `Gone`.
+2. Load the membership; missing (withdrawn meanwhile) or not `Invited`: `Gone`. Tenant suspended: `TenantSuspended`. Load the user; gone (withdrawn meanwhile): `Gone`.
 3. No password yet: validate the new one (`PasswordPolicy.Validate`) and hash it **before** the transaction. These first reads only
    decide whether to hash.
 4. In a transaction, lock the user row (`LockUserAsync`), take a fresh time and read again (SEC-19): the invitation (same
-   `token_hash`, unused, not expired) and the membership (`Invited`), else `Gone`; then the user's password.
+   `token_hash`, unused, not expired) and the membership (`Invited`), else `Gone`; then the tenant row `FOR SHARE`, `TenantSuspended`
+   if it is suspended (SEC-38: a suspension waits for this acceptance, or is seen by it); then the user's password.
 5. A person who has a password (including one set by a reset while this request ran) must be logged in as that user and send no
    password: `LoginRequired`, `WrongUser` or `PasswordNotAllowed`. Nothing is written.
 6. Claim the invitation with `UPDATE ... SET used_at = now WHERE id = ... AND token_hash = ... AND used_at IS NULL AND expires_at > now`;
