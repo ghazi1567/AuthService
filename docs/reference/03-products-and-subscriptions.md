@@ -930,7 +930,7 @@ subscription itself. A **suspended tenant** (not subscription) is blocked at tok
 
 Flow of subscribe (`SubscribeTenantService.SubscribeAsync`):
 
-1. Transaction; `db.LockSubscriptionAsync` takes `pg_advisory_xact_lock(hashtextextended('subscription:<tenant>:<app>', 0))`, so retries for the same pair take turns.
+1. Transaction; `db.LockSubscriptionAsync` takes `pg_advisory_xact_lock(hashtextextended('subscription:<tenant>:<app>', 0))`, so retries for the same pair take turns. Then the tenant row is locked `FOR SHARE` (`ReadTenantStatusForShareAsync`, SEC-55), so a suspension waits for this change or is seen by it; a call still waiting its turn holds nothing on the tenant.
 2. Product must exist and be active, else `ApplicationNotActive`. Tenant must exist (`TenantNotFound`) and not be `Suspended` (`TenantSuspended`).
 3. Load the existing row. `Active`: return `AlreadySubscribed` (nothing written). Otherwise create or reuse the row, set `Status = Active`, `MaxSeats`, `UpdatedAt`.
 4. `GrantOwnersAccessAsync` adds `application_access` rows for Owner memberships that lack one. This step does **not** check the seat limit.
@@ -946,7 +946,7 @@ without a subscription and the answer is `409 organisation_not_subscribed`.
 
 Flow of status change (`SubscriptionStatusService.SetAsync`): lock as above; not found, `404 subscription_not_found`; same status, `Unchanged`; current `Cancelled`, `AlreadyCancelled`;
 otherwise update the status, add the `ApplicationUnsubscribed` outbox row (payload has `status`), audit `auth.subscription.suspended` or `auth.subscription.cancelled`, commit.
-Flow of seat limit (`SeatLimitService.SetAsync`): find the row (no advisory lock), set `MaxSeats`, audit `auth.subscription.seat_limit_changed`, save.
+Flow of seat limit (`SeatLimitService.SetAsync`): take the same advisory lock, then lock the tenant row `FOR SHARE` (SEC-55); find the row; a suspended organisation is `409` `tenant_suspended`; set `MaxSeats`, audit `auth.subscription.seat_limit_changed`, save.
 
 Granting a seat (`MemberAccessService.GrantAsync`): membership must belong to the caller's tenant (`404 not_found` otherwise, never 403); `SELECT * FROM subscriptions ... FOR UPDATE`;
 not an Active subscription: `400 application_not_subscribed`; membership Disabled: `409 membership_disabled`; already has access: `200`; `seatsUsed >= maxSeats`:

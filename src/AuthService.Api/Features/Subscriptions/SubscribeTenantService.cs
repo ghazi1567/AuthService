@@ -67,6 +67,7 @@ public sealed class SubscribeTenantService(
         // Requests for the same tenant and product, such as a retry arriving while the first is still running, take turns.
         // The unique index would stop a duplicate row anyway, but this makes the second request see the first one's result.
         await db.LockSubscriptionAsync(tenantId, applicationId, cancellationToken);
+        var tenantStatus = await db.ReadTenantStatusForShareAsync(tenantId, cancellationToken);
 
         var application = await db.Applications.AsNoTracking()
             .Where(candidate => candidate.Id == applicationId)
@@ -79,17 +80,12 @@ public sealed class SubscribeTenantService(
             return new SubscribeResult.ApplicationNotActive();
         }
 
-        var tenant = await db.Tenants.AsNoTracking()
-            .Where(candidate => candidate.Id == tenantId)
-            .Select(candidate => new { candidate.Status })
-            .SingleOrDefaultAsync(cancellationToken);
-
-        if (tenant is null)
+        if (tenantStatus is null)
         {
             return new SubscribeResult.TenantNotFound();
         }
 
-        if (tenant.Status == TenantStatus.Suspended)
+        if (tenantStatus == TenantStatus.Suspended)
         {
             return new SubscribeResult.TenantSuspended();
         }
