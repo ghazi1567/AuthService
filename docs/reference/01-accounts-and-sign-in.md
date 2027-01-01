@@ -516,7 +516,7 @@ Flow (`RefreshService.RefreshAsync`):
 | Wrong password (SEC-40; issues no token) | user row, then updates that row (unless refused) and inserts the audit entries |
 | Refresh, and replay of a spent token | user row, then the family's refresh token rows |
 | Logout | user row, then the family's refresh token rows |
-| Password reset | user row, then the reset link, the person's refresh token rows and their other reset links |
+| Password reset | user row, then the reset-request advisory lock, the reset link, the person's refresh token rows and their other reset links |
 
 Data: `refresh_tokens` (entity `RefreshToken`): `id`, `user_id` (FK to `users`, restrict), `family_id` (indexed), `token_hash` (unique index), `created_at`, `expires_at`, `revoked_at`. States: live (`revoked_at` null and `expires_at` in the future), spent (revoked by rotation), revoked (logout, reuse, password reset), expired.
 
@@ -732,7 +732,7 @@ Rules:
 - An account is not sent a new link if one was created for it less than **60 seconds** ago (`RequestCooldownSeconds`). The refusal is silent.
 - `forgot` and `reset` have separate per-IP counters (policies `password-forgot` and `password-reset`, SEC-04), each allowing **10 requests per 10 minutes** (`IpLimit`, `IpWindowMinutes`). Asking for links therefore never uses up the budget for completing a reset. Guessing links is limited too (`TEN10_TheLimitCoversTryingToResetWithGuessedLinksToo`).
 - The new password follows the password policy (8 to 128 characters). It is checked **before** the link is touched, so a weak password does not use up the link (`TEN10_AWeakNewPasswordIsRejectedWith400AndTheLinkIsNotUsedUp`).
-- A successful reset: sets the new hash, sets `failed_login_count` to 0 and `locked_until` to null, revokes every refresh token of the person, marks every other unused reset link used, and records `auth.password_reset.completed`.
+- A successful reset: sets the new hash, sets `failed_login_count` to 0 and `locked_until` to null, revokes every refresh token of the person, marks every other unused, unexpired reset link used (including one requested while it ran, SEC-53), and records `auth.password_reset.completed`.
 - A reset also marks the email verified if it was not already (an existing time is kept), because completing it proves control of the mailbox. It records no separate `auth.email.verified` entry.
 - A reset does not invalidate outstanding email-verification links. Once the address is verified, opening one changes nothing and answers that it is already verified.
 - No email is sent to tell the owner that their password changed (the only templates are `Verification`, `PasswordReset` and `Invitation`).
@@ -751,12 +751,12 @@ Reset flow (`ResetAsync`):
 1. Endpoint validates `Token` present and `PasswordPolicy.Validate(newPassword)`. Failure gives 400 and nothing is consumed.
 2. Hash the token, look it up. Unknown, `used_at` set or `expires_at <= now` gives `InvalidOrExpired`.
 3. Load the user (gone, because an invitation was just withdrawn: `InvalidOrExpired`) and compute the new hash **before** the transaction (the hash is slow).
-4. Begin a transaction and lock the user row (see [Refresh tokens](#refresh-tokens)). Claim the link with one conditional `UPDATE ... WHERE used_at IS NULL AND expires_at > now`; zero rows gives `InvalidOrExpired` (simultaneous use of the same link). Then read the user row again, so a lockout that started while the new password was hashed is cleared too (SEC-24).
+4. Begin a transaction, lock the user row (see [Refresh tokens](#refresh-tokens)) and then take the per-account advisory lock that requests take, so a link being requested is saved before step 6 or created after the reset (SEC-53). Claim the link with one conditional `UPDATE ... WHERE used_at IS NULL AND expires_at > now`; zero rows gives `InvalidOrExpired` (simultaneous use of the same link). Then read the user row again, so a lockout that started while the new password was hashed is cleared too (SEC-24).
 5. Set `password_hash`, `failed_login_count = 0`, `locked_until = null`, and `email_verified_at = now` if it is null. Record `auth.password_reset.completed`. `SaveChangesAsync`.
-6. `RevokeAllRefreshTokensAsync(user.Id, now)` (every token that is unexpired, or expired less than an hour ago; older ones are left to cleanup, SEC-24); mark other unused reset tokens used; commit.
+6. `RevokeAllRefreshTokensAsync(user.Id, now)` (every token that is unexpired, or expired less than an hour ago; older ones are left to cleanup, SEC-24); mark other unused, unexpired reset tokens used (expired ones are left to cleanup); commit.
 7. Log information: "Password reset completed for account {UserId}; all its sessions were revoked."
 
-Data: `password_reset_tokens` (entity `PasswordResetToken`): `id`, `user_id`, `token_hash` (unique), `created_at`, `expires_at`, `used_at`; index on (`user_id`, `created_at`). Also `users`, `refresh_tokens`, `email_outbox`, `audit_entries`. Rows in `password_reset_tokens` are never purged.
+Data: `password_reset_tokens` (entity `PasswordResetToken`): `id`, `user_id`, `token_hash` (unique), `created_at`, `expires_at`, `used_at`; index on (`user_id`, `created_at`). Also `users`, `refresh_tokens`, `email_outbox`, `audit_entries`. Used and expired rows in `password_reset_tokens` are purged by the data cleanup (`DataCleanup`) after a retention period.
 
 The email has the subject "Reset your password" and a link `{Email:PublicBaseUrl}/reset-password?token=<token>`, handled by the console page `/reset-password` (part 6).
 
