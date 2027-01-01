@@ -42,7 +42,8 @@ Terms used in this part:
   (`JsonStringEnumConverter`).
 - All defaults below live in the options classes, not in `appsettings.json` (which holds only logging settings).
   Settings are bound with `Configure<...>(GetSection(...))` in `Program.cs` and are **not validated at startup** (only `Auth:Proxy`,
-  `Auth:RateLimit`, `Observability`, the rate limits and their windows, and `Auth:LoginProtection:MaxFailedAttempts` and `LockoutMinutes` are).
+  `Auth:RateLimit`, `Observability`, the rate limits and their windows, the maximum of `Auth:Tokens:SigningKeyRefreshSeconds`, and
+  `Auth:LoginProtection:MaxFailedAttempts` and `LockoutMinutes` are).
   A nonsense value in another setting, such as `Auth:PasswordReset:TokenMinutes=0`, is accepted.
 
 ---
@@ -946,7 +947,7 @@ Background workers: `SigningKeyWorker` (interval `Auth:Tokens:SigningKeyRefreshS
 | `Auth:Tokens:SigningKeyRotationDays` (`Auth__Tokens__SigningKeyRotationDays`) | 90 | `IdentityTokenOptions` | How long a key signs. |
 | `Auth:Tokens:SigningKeyPrePublishHours` (`Auth__Tokens__SigningKeyPrePublishHours`) | 24 | `IdentityTokenOptions` | New key is published this long before it signs. |
 | `Auth:Tokens:SigningKeyPostRetireHours` (`Auth__Tokens__SigningKeyPostRetireHours`) | 24 | `IdentityTokenOptions` | A retired key still validates for this long. |
-| `Auth:Tokens:SigningKeyRefreshSeconds` (`Auth__Tokens__SigningKeyRefreshSeconds`) | 60 | `IdentityTokenOptions` | How often each instance reloads keys. |
+| `Auth:Tokens:SigningKeyRefreshSeconds` (`Auth__Tokens__SigningKeyRefreshSeconds`) | 60 | `IdentityTokenOptions` | How often each instance reloads keys. Above 86400 stops startup. |
 | `Auth:Tokens:ServiceTokenMinutes`, `ProductTokenMinutes` | 10, 15 | `IdentityTokenOptions` | Other token kinds; not used by identity tokens. |
 
 The API refuses to start if there is no signing key it can load: `Program.cs` calls `SigningKeyService.RefreshAsync` before serving, so a missing encryption secret or unreachable database stops the deployment rather than the first login.
