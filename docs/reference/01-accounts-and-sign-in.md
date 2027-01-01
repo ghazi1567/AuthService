@@ -814,7 +814,6 @@ Likely production causes and how to confirm:
 - Signing the person out everywhere on reset is a deliberate security choice (comment: "Whoever knew the old password, or held a session, is signed out everywhere").
 - **Inconsistent:** `forgot` and `reset` share one limit, which is protective but surprising.
 - **Open question:** should the owner be told by email that the password was changed? No such template exists.
-- **Inconsistent:** the email states "1 hour" regardless of `TokenMinutes`.
 - **Inconsistent:** the README text still says the audit log "will record it too once it exists"; it already does.
 
 ---
@@ -1006,7 +1005,7 @@ Likely production causes and how to confirm:
 | Many users get 429 `rate_limited` on login, forgot or resend at once | Service behind a proxy without `Auth:Proxy`, so one shared address; or a shared NAT | `SharedRateLimitMiddleware`, `RateLimitPolicies.Resolve`; `Auth__Proxy__*`; table `rate_limit_counters` | `source_ip` in `audit_entries` is the same address for everyone; counters with high `hits`. |
 | 503 `rate_limit_unavailable` on login or reset | Database used for counters is unreachable or slow | `SharedRateLimitMiddleware`; `PostgresRateLimitStore` | Error log "The rate-limit store could not be reached..."; database health. |
 | Password reset link "invalid" right after requesting | Link expired (60 minutes), already used, a later request produced no new link, or an older link was opened | `PasswordResetService.ResetAsync`; table `password_reset_tokens` | `created_at`, `expires_at`, `used_at` for the user. |
-| Email says the link lasts 24 hours or 1 hour but behaviour differs | Settings changed but the email text is fixed | `EmailTemplates.Render`; `Auth:EmailVerification:TokenHours`, `Auth:PasswordReset:TokenMinutes` | Compare settings with the text; fix by updating the template. |
+| Email states a different lifetime from the one expected | The email states the lifetime configured when the link was made; the setting has changed since, or the email was queued without a lifetime and shows the default text | `EmailTemplates.Render`, `EmailLifetime.Describe`, `PasswordResetService.RequestAsync`, `EmailVerificationService`; `Auth:EmailVerification:TokenHours`, `Auth:PasswordReset:TokenMinutes` | Compare `created_at` and `expires_at` on the link's row with the setting; ask for a new link. |
 | New customer cannot sign up: "email already registered" but has no working account | An earlier unverified signup holds the address | `SignupService.SignUpAsync`; `users` | `email_verified_at IS NULL` for the address; point them to resend or reset. |
 | `GET /api/auth/users/me` returns 403 | A product or service token was sent (has an `aud`) | `IdentityAuthentication` (`IdentityToken` policy) | Decode the token and look for `aud`. |
 | `GET /api/auth/tenant/me` returns 403 | An identity token was sent instead of a tenant-admin token | `TenantAuthorization.TenantContext` | Token needs `aud` = `auth-service-tenant` and a `tid`; obtain through token exchange. |
