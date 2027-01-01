@@ -73,11 +73,11 @@ public static class RateLimitPolicies
                 return Rule(policy, address, token.TokenIpLimit, token.TokenIpWindowMinutes);
 
             // Token exchange is limited per signed-in person, so one looping client cannot starve the database for everyone else (and a
-            // person is not penalised for sharing an address). Authentication runs before the limiter; a caller with no valid token is
-            // limited per IP address instead.
+            // person is not penalised for sharing an address). Authentication runs before the limiter; a caller with no identity token
+            // is limited per IP address instead, so a product holding a person's product token cannot use up their budget (SEC-39).
             case TokenExchangeEndpoints.RateLimitPolicy:
                 var exchange = services.GetRequiredService<IOptions<TokenExchangeOptions>>().Value;
-                return Rule(policy, PersonOrAddress(httpContext, address), exchange.UserLimit, exchange.UserWindowMinutes);
+                return Rule(policy, IdentityPersonOrAddress(httpContext, address), exchange.UserLimit, exchange.UserWindowMinutes);
 
             case EmailVerificationEndpoints.ResendRateLimitPolicy:
                 var resend = services.GetRequiredService<IOptions<EmailVerificationOptions>>().Value;
@@ -99,8 +99,8 @@ public static class RateLimitPolicies
                 var accept = Limits(services);
                 return Rule(policy, address, accept.AcceptInvitationIpLimit, accept.AcceptInvitationIpWindowMinutes);
 
-            // These two count by person only for the kind of token the endpoint accepts, so a product holding a person's product token cannot
-            // use up their budget with calls that authorization will refuse.
+            // These two, like token exchange, count by person only for the kind of token the endpoint accepts, so a product holding a person's
+            // product token cannot use up their budget with calls that authorization will refuse.
 
             // Per person, not per organisation: the limiter runs before authorization, so a shared counter would let a member who may
             // not invite use up the budget of the members who may.
@@ -111,8 +111,7 @@ public static class RateLimitPolicies
 
             case CreateTenantEndpoints.RateLimitPolicy:
                 var create = Limits(services);
-                var creator = httpContext.User.HasClaim(claim => claim.Type == "aud") ? $"ip:{address}" : PersonOrAddress(httpContext, address);
-                return Rule(policy, creator, create.CreateTenantUserLimit, create.CreateTenantUserWindowMinutes);
+                return Rule(policy, IdentityPersonOrAddress(httpContext, address), create.CreateTenantUserLimit, create.CreateTenantUserWindowMinutes);
 
             // Per product, once its service token has been verified: products call from a few addresses. Anything else is refused by
             // authorization and counted by address, so it cannot use up a product's budget.
@@ -198,6 +197,10 @@ public static class RateLimitPolicies
 
     private static string PersonOrAddress(HttpContext httpContext, string address) =>
         httpContext.User.GetUserId() is { } userId ? $"user:{userId}" : $"ip:{address}";
+
+    /// <summary>The person, for an identity token; any token with an audience is not one and is counted by address.</summary>
+    private static string IdentityPersonOrAddress(HttpContext httpContext, string address) =>
+        httpContext.User.HasClaim(claim => claim.Type == "aud") ? $"ip:{address}" : PersonOrAddress(httpContext, address);
 
     private static bool IsServiceToken(ClaimsPrincipal user) =>
         user.HasClaim(ServiceClaims.TokenUse, ServiceClaims.ServiceTokenUse) && user.HasClaim("aud", IdentityTokenService.ServiceAudience);

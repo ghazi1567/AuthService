@@ -410,7 +410,7 @@ Resolved in `RateLimitPolicies.Resolve` (`src/AuthService.Api/RateLimiting/Share
 | `password-forgot` | `POST /api/auth/password/forgot` | client IP | 10 per 10 minutes | `Auth:PasswordReset:IpLimit`, `IpWindowMinutes` |
 | `password-reset` | `POST /api/auth/password/reset` | client IP | 10 per 10 minutes | `Auth:PasswordReset:IpLimit`, `IpWindowMinutes` |
 | `service-token` | `POST /api/auth/token` | client IP, across all products | 60 per 1 minute | `Auth:Applications:TokenIpLimit`, `TokenIpWindowMinutes` |
-| `token-exchange` | `POST /api/auth/token/exchange` | signed-in person (`user:<id>`); `ip:<address>` if no valid user | 30 per 1 minute | `Auth:TokenExchange:UserLimit`, `UserWindowMinutes` |
+| `token-exchange` | `POST /api/auth/token/exchange` | person with an identity token (`user:<id>`); otherwise `ip:<address>`, also for a product token | 30 per 1 minute | `Auth:TokenExchange:UserLimit`, `UserWindowMinutes` |
 | `email-verification-resend` | `POST /api/auth/email/verify/resend` | client IP | 10 per 10 minutes | `Auth:EmailVerification:ResendIpLimit`, `ResendIpWindowMinutes` |
 | `email-verification` | `POST /api/auth/email/verify` | client IP | 30 per 1 minute | `Auth:RateLimit:VerifyEmailIpLimit`, `VerifyEmailIpWindowMinutes` |
 | `refresh` | `POST /api/auth/refresh` | client IP | 600 per 1 minute | `Auth:RateLimit:RefreshIpLimit`, `RefreshIpWindowMinutes` |
