@@ -58,7 +58,8 @@ Rules that matter:
 - **Startup checks.** The API stops at startup, with an exception that names the setting, for: a missing connection string, a missing or
   malformed key-encryption key (outside Development and Testing), a missing or unsupported email provider, an incomplete Brevo setup, a bad
   `Auth:Proxy`, `Observability:AllowedNetworks` or `Auth:RateLimit` value, a rate limit or window below 1, a rate-limit window or cleanup
-  interval above its maximum, or `Auth:LoginProtection:MaxFailedAttempts` or `LockoutMinutes` outside its accepted range. The web console stops for a missing or malformed
+  interval above its maximum, `Auth:LoginProtection:MaxFailedAttempts` or `LockoutMinutes` outside its accepted range, or
+  `Auth:Cleanup:RefreshTokenDays` below 1. The web console stops for a missing or malformed
   `AuthService:Api:BaseUrl`, a bad `AuthService:Proxy`, or a bad `AuthService:Session` value. Most other numeric settings are **not validated**, so
   a nonsense value (zero, negative) is accepted silently.
 
@@ -237,7 +238,7 @@ Bound to `Auth:Cleanup` (`CleanupOptions`, AUTH-270). Each retention counts from
 | `Auth:Cleanup:Enabled` / `Auth__Cleanup__Enabled` | `true` | No | `false`: the worker logs `The cleanup worker is disabled; ...` and exits | The token and outbox tables grow without bound. The tests set it `false` |
 | `Auth:Cleanup:IntervalSeconds` | `3600` | No | How often a run starts (minimum 1) | |
 | `Auth:Cleanup:BatchSize` / `MaxBatchesPerKind` | `500` / `200` | No | Rows per delete statement, and the most statements per kind per run (a larger backlog goes over several runs) | |
-| `Auth:Cleanup:RefreshTokenDays` | `7` | No | Days after a refresh token **expires** before it is removed. A revoked token waits for this too, so a replayed old token is still found and revokes its sign-in (reuse detection) | Do not set below 0 |
+| `Auth:Cleanup:RefreshTokenDays` | `7` | No. Accepted: at least 1; anything lower stops startup, naming the setting (`Auth:Cleanup:RefreshTokenDays is 0, which must be at least 1.`) | Days after a refresh token **expires** before it is removed. A revoked token waits for this too, so a replayed old token is still found and revokes its sign-in (reuse detection) | |
 | `Auth:Cleanup:VerificationTokenDays` / `ResetTokenDays` | `7` / `7` | No | Days after a link was used or expired | |
 | `Auth:Cleanup:EmailOutboxDays` | `14` | No | Days after an email was sent (or, for one given up on, written) | |
 | `Auth:Cleanup:DeliveredWebhookDays` / `FailedWebhookDays` | `14` / `30` | No | Days after delivery / after the delivery deadline. Failed events stay longer because an admin can resend them | A short value removes events before anyone can resend them |

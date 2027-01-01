@@ -15,6 +15,12 @@ public sealed class CleanupOptions
 {
     public const string SectionName = "Auth:Cleanup";
 
+    /// <summary>
+    /// The shortest refresh-token retention (SEC-61). Below 0 removes tokens that have not expired; 0 removes them as soon as they
+    /// expire, with no margin.
+    /// </summary>
+    public const int MinRefreshTokenDays = 1;
+
     /// <summary>When false the worker does not run. On by default.</summary>
     public bool Enabled { get; set; } = true;
 
@@ -53,6 +59,14 @@ public sealed class CleanupOptions
 
     /// <summary>A product's previous client secret is removed this many days after it stopped working. The current secret never expires.</summary>
     public int ExpiredSecretDays { get; set; } = 7;
+
+    public IEnumerable<string> Problems()
+    {
+        if (RefreshTokenDays < MinRefreshTokenDays)
+        {
+            yield return $"{SectionName}:{nameof(RefreshTokenDays)} is {RefreshTokenDays}, which must be at least {MinRefreshTokenDays}.";
+        }
+    }
 }
 
 /// <summary>The kinds of row the cleanup removes, as they appear in logs and in the <c>auth_cleanup_rows_removed_total</c> metric.</summary>
