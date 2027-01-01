@@ -165,7 +165,8 @@ Flow, in order:
 1. `UseAuthentication` validates the identity token. A product or service token passes authentication but fails the `IdentityToken`
    policy (403). No token is 401.
 2. `SharedRateLimitMiddleware` runs **after** authentication and **before** authorization and counts one hit under the key
-   `token-exchange|user:<userId>` (`RateLimitPolicies.Resolve`). If the caller has no usable `sub` the key is `token-exchange|ip:<address>`.
+   `token-exchange|user:<userId>` only for an identity token (a usable `sub` and no `aud`, `RateLimitPolicies.Resolve`). Every other
+   caller is counted as `token-exchange|ip:<address>`, including one with a product or service token (SEC-39).
    Hit number 31 in the window gets 429 `rate_limited` with `Retry-After` and the endpoint is not run.
 3. `ExchangeAsync` (endpoint) checks the body: a missing or all-zero `tenantId` or `applicationId` gives 400 (`ValidationProblem`
    with `TenantId` / `ApplicationId` errors).
@@ -233,7 +234,7 @@ expired counters are still replaced on next use, so limits stay correct; the tab
 | `Auth:TokenExchange:UserWindowMinutes` / `Auth__TokenExchange__UserWindowMinutes` | 1 | `TokenExchangeOptions` | Window length. |
 | `Auth:Tokens:ProductTokenMinutes` / `Auth__Tokens__ProductTokenMinutes` | 15 | `IdentityTokenOptions` | Token life and `expiresIn`. |
 | `Auth:RateLimit:Store` / `Auth__RateLimit__Store` | `Postgres` | `RateLimitOptions` | `Memory` keeps counters per process: with several instances the real limit is limit x instances. A value other than `Postgres` or `Memory` stops startup. |
-| `Auth:Proxy:*` / `Auth__Proxy__*` | not set | `ProxyOptions` | Only matters for callers without a valid token (counted per IP): behind a proxy that is not listed, all of them share the proxy's address. |
+| `Auth:Proxy:*` / `Auth__Proxy__*` | not set | `ProxyOptions` | Only matters for callers without an identity token (counted per IP): behind a proxy that is not listed, all of them share the proxy's address. |
 
 ### Failure modes and production debugging
 
@@ -397,7 +398,7 @@ Readiness and metrics: `GET /health/ready` is 503 with `"signingKey":"failed"` w
 | `Auth:Tokens:SigningKeyRotationDays` / `Auth__Tokens__SigningKeyRotationDays` | 90 | `IdentityTokenOptions` | How long a key signs. |
 | `Auth:Tokens:SigningKeyPrePublishHours` / `Auth__Tokens__SigningKeyPrePublishHours` | 24 | `IdentityTokenOptions` | How early a new key is published. Must exceed the longest time a product keeps a stale key set (default package cache 10 minutes). |
 | `Auth:Tokens:SigningKeyPostRetireHours` / `Auth__Tokens__SigningKeyPostRetireHours` | 24 | `IdentityTokenOptions` | How long a retired key still validates. Must exceed the longest token life (15 minutes). |
-| `Auth:Tokens:SigningKeyRefreshSeconds` / `Auth__Tokens__SigningKeyRefreshSeconds` | 60 | `IdentityTokenOptions` | How often each instance reloads; also how quickly another instance's emergency rotation is seen. |
+| `Auth:Tokens:SigningKeyRefreshSeconds` / `Auth__Tokens__SigningKeyRefreshSeconds` | 60 | `IdentityTokenOptions` | How often each instance reloads; also how quickly another instance's emergency rotation is seen. Above 86400 stops startup; below 1 is read as 1. |
 
 ### Failure modes and production debugging
 

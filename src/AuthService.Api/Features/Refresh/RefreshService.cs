@@ -56,10 +56,7 @@ public sealed class RefreshService(AuthDbContext db, IdentityTokenService tokens
         }
 
         // Without this, someone whose access was removed could keep a session alive indefinitely by refreshing.
-        var statuses = await db.TenantMemberships
-            .Where(membership => membership.UserId == stored.UserId)
-            .Select(membership => membership.Status)
-            .ToListAsync(cancellationToken);
+        var statuses = await db.ListAcceptedStatusesAsync(stored.UserId, cancellationToken);
         if (AccountAccess.IsDisabled(statuses))
         {
             return new RefreshResult.AccountDisabled();

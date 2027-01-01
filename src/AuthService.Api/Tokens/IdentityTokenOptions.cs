@@ -5,6 +5,9 @@ public sealed class IdentityTokenOptions
 {
     public const string SectionName = "Auth:Tokens";
 
+    /// <summary>The longest interval between key reloads: one day (SEC-29). Far larger values make the worker's delay throw at once.</summary>
+    public const int MaxSigningKeyRefreshSeconds = 86_400;
+
     public string Issuer { get; set; } = "AuthService";
 
     /// <summary>How long an identity access token is valid. 15 minutes by default.</summary>
@@ -41,4 +44,13 @@ public sealed class IdentityTokenOptions
 
     /// <summary>How often each instance reloads the keys from the database and checks whether it is time to rotate.</summary>
     public int SigningKeyRefreshSeconds { get; set; } = 60;
+
+    /// <summary>Reasons the settings are unusable, checked at startup.</summary>
+    public IEnumerable<string> Problems()
+    {
+        if (SigningKeyRefreshSeconds > MaxSigningKeyRefreshSeconds)
+        {
+            yield return $"{SectionName}:{nameof(SigningKeyRefreshSeconds)} is {SigningKeyRefreshSeconds}, which must be at most {MaxSigningKeyRefreshSeconds}.";
+        }
+    }
 }

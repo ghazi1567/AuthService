@@ -11,6 +11,7 @@ using AuthService.IntegrationTests.Tok04;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
+using Npgsql;
 
 namespace AuthService.IntegrationTests.Ten08;
 
@@ -437,6 +438,101 @@ public sealed class ManageInvitationsTests(PostgresContainerFixture postgres) : 
         (await SeatsUsedAsync(t.Owner.OwnerToken, ct)).ShouldBe(baseline + 1);
     }
 
+    // ---- SEC-20 (AUTH-307): only an active Owner may withdraw an Owner's invitation ----
+
+    [Fact]
+    public async Task SEC20_ANonOwnerCannotWithdrawAnOwnersInvitationAndAnActiveOwnerCan()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = await WorldAsync(ct);
+        var inviter = await CreateRoleAsync(t.Owner.OwnerToken, "Full inviter", ct, new RoleGrantInput(BuiltInApplication.Id, "members.invite", "Full"));
+        var inviterToken = await TokenForNewMemberAsync(t, "inviter@acme.com", inviter, ct);
+        var membershipId = await InviteAsync(t.Owner.OwnerToken, "coowner@example.com", ct, await OwnerRoleAsync(t.Owner.Id, ct), t.Product.Id);
+        var link = await WaitForEmailTokenAsync("coowner@example.com", Subject);
+
+        var refused = await RevokeAsync(inviterToken, membershipId, ct);
+
+        refused.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        (await ReadProblemAsync(refused, ct)).Code.ShouldBe("owner_role_restricted");
+        await WithDbAsync(async db =>
+        {
+            (await db.TenantMemberships.AnyAsync(membership => membership.Id == membershipId, ct)).ShouldBeTrue();
+            (await db.MembershipRoles.AnyAsync(assignment => assignment.MembershipId == membershipId, ct)).ShouldBeTrue();
+            (await db.ApplicationAccess.AnyAsync(access => access.MembershipId == membershipId, ct)).ShouldBeTrue();
+            (await db.Invitations.AnyAsync(invitation => invitation.MembershipId == membershipId && invitation.UsedAt == null, ct)).ShouldBeTrue();
+            (await db.Users.AnyAsync(user => user.Email == "coowner@example.com", ct)).ShouldBeTrue();
+            (await db.AuditEntries.AnyAsync(entry => entry.Action == AuditActions.InvitationRevoked, ct)).ShouldBeFalse();
+        });
+
+        (await RevokeAsync(t.Owner.OwnerToken, membershipId, ct)).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+        (await AcceptAsync(link, ct)).StatusCode.ShouldBe(HttpStatusCode.Gone);
+    }
+
+    [Fact]
+    public async Task SEC20_AnotherTenantsOwnerInvitationIs404()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = await WorldAsync(ct);
+        var other = await TenantAsync("Other Ltd", "boss@other.com", ct);
+        var theirs = await InviteAsync(other.OwnerToken, "theirs@example.com", ct, await OwnerRoleAsync(other.Id, ct));
+        var inviter = await CreateRoleAsync(t.Owner.OwnerToken, "Full inviter", ct, new RoleGrantInput(BuiltInApplication.Id, "members.invite", "Full"));
+        var inviterToken = await TokenForNewMemberAsync(t, "inviter@acme.com", inviter, ct);
+
+        (await RevokeAsync(inviterToken, theirs, ct)).StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        (await RevokeAsync(t.Owner.OwnerToken, theirs, ct)).StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        await WithDbAsync(async db => (await db.TenantMemberships.AnyAsync(membership => membership.Id == theirs, ct)).ShouldBeTrue());
+    }
+
+    [Fact]
+    public async Task SEC20_Concurrency_AnInvitationMadeAnOwnerWhileBeingWithdrawnIsKept()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = await WorldAsync(ct);
+        var inviter = await CreateRoleAsync(t.Owner.OwnerToken, "Full inviter", ct, new RoleGrantInput(BuiltInApplication.Id, "members.invite", "Full"));
+        var inviterToken = await TokenForNewMemberAsync(t, "inviter@acme.com", inviter, ct);
+        var membershipId = await InviteAsync(t.Owner.OwnerToken, "person@example.com", ct, t.Role);
+        var ownerRole = await OwnerRoleAsync(t.Owner.Id, ct);
+
+        // A second connection holds the tenant row, as a role change does, and gives the invited person the Owner role.
+        await using var connection = new NpgsqlConnection(Database.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var roleChange = await connection.BeginTransactionAsync(ct);
+        await ExecuteAsync(connection, "SELECT 1 FROM tenants WHERE id = $1 FOR UPDATE", ct, t.Owner.Id);
+        await ExecuteAsync(connection,
+            "INSERT INTO membership_roles (id, tenant_id, membership_id, role_id, assigned_at) VALUES ($1, $2, $3, $4, now())",
+            ct, Guid.CreateVersion7(), t.Owner.Id, membershipId, ownerRole);
+
+        var revoking = RevokeAsync(inviterToken, membershipId, ct);
+        await Eventually.UntilAsync(async () => revoking.IsCompleted || await CountWaitingAsync(ct) >= 1, "the withdrawal is waiting for the role change");
+        await roleChange.CommitAsync(ct);
+
+        (await revoking).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        await WithDbAsync(async db => (await db.TenantMemberships.AnyAsync(membership => membership.Id == membershipId, ct)).ShouldBeTrue());
+    }
+
+    [Fact]
+    public async Task SEC20_Concurrency_AnOwnerDisabledWhileWithdrawingAnOwnersInvitationIsRefused()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = await WorldAsync(ct);
+        var membershipId = await InviteAsync(t.Owner.OwnerToken, "coowner@example.com", ct, await OwnerRoleAsync(t.Owner.Id, ct));
+        var callerMembershipId = await OwnerMembershipAsync(t.Owner.Id, ct);
+
+        // Nothing here touches the invited membership, so only the tenant lock can make the withdrawal wait.
+        await using var connection = new NpgsqlConnection(Database.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var statusChange = await connection.BeginTransactionAsync(ct);
+        await ExecuteAsync(connection, "SELECT 1 FROM tenants WHERE id = $1 FOR UPDATE", ct, t.Owner.Id);
+        await ExecuteAsync(connection, "UPDATE tenant_memberships SET status = 'Disabled' WHERE id = $1", ct, callerMembershipId);
+
+        var revoking = RevokeAsync(t.Owner.OwnerToken, membershipId, ct);
+        await Eventually.UntilAsync(async () => revoking.IsCompleted || await CountWaitingAsync(ct) >= 1, "the withdrawal is waiting for the status change");
+        await statusChange.CommitAsync(ct);
+
+        (await revoking).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        await WithDbAsync(async db => (await db.TenantMemberships.AnyAsync(membership => membership.Id == membershipId, ct)).ShouldBeTrue());
+    }
+
     // ---- helpers ----
 
     private sealed record World(Tenant Owner, TestProduct Product, Guid Role);
@@ -507,5 +603,33 @@ public sealed class ManageInvitationsTests(PostgresContainerFixture postgres) : 
         await WithDbAsync(async db => id = await db.TenantMemberships.AsNoTracking()
             .Where(membership => membership.TenantId == tenantId).OrderBy(membership => membership.CreatedAt).Select(membership => membership.Id).FirstAsync(ct));
         return id;
+    }
+
+    private async Task<Guid> OwnerRoleAsync(Guid tenantId, CancellationToken ct)
+    {
+        Guid id = default;
+        await WithDbAsync(async db => id = await db.Roles.AsNoTracking()
+            .Where(role => role.TenantId == tenantId && role.IsBuiltIn && role.Name == Role.OwnerName).Select(role => role.Id).SingleAsync(ct));
+        return id;
+    }
+
+    private async Task<long> CountWaitingAsync(CancellationToken ct)
+    {
+        await using var connection = new NpgsqlConnection(Database.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var command = new NpgsqlCommand(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'", connection);
+        return (long)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    private static async Task ExecuteAsync(NpgsqlConnection connection, string sql, CancellationToken ct, params Guid[] values)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        foreach (var value in values)
+        {
+            command.Parameters.AddWithValue(value);
+        }
+
+        await command.ExecuteNonQueryAsync(ct);
     }
 }

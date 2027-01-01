@@ -42,7 +42,8 @@ Terms used in this part:
   (`JsonStringEnumConverter`).
 - All defaults below live in the options classes, not in `appsettings.json` (which holds only logging settings).
   Settings are bound with `Configure<...>(GetSection(...))` in `Program.cs` and are **not validated at startup** (only `Auth:Proxy`,
-  `Auth:RateLimit`, `Observability`, the rate limits and their windows, and `Auth:LoginProtection:MaxFailedAttempts` and `LockoutMinutes` are).
+  `Auth:RateLimit`, `Observability`, the rate limits and their windows, the maximum of `Auth:Tokens:SigningKeyRefreshSeconds`, and
+  `Auth:LoginProtection:MaxFailedAttempts` and `LockoutMinutes` are).
   A nonsense value in another setting, such as `Auth:PasswordReset:TokenMinutes=0`, is accepted.
 
 ---
@@ -188,7 +189,7 @@ Verify flow (`EmailVerificationService.VerifyAsync`):
 5. Set `users.email_verified_at = now` where it was null. Only if a row changed, record `AuditActions.EmailVerified` and `SaveChangesAsync`.
 6. Mark all the person's other unused tokens used. Commit. Result `Verified`.
 
-Resend flow (`EmailVerificationService.ResendAsync`): normalised email from `EmailNormalizer.Normalize`; find the user; return silently if none or already verified; return silently if any token has `created_at` newer than now minus the cooldown; otherwise `Issue(...)` and save (token row and outbox row in one transaction). If the account was removed meanwhile (a withdrawn invitation), the foreign key fails, nothing is saved and the answer is still 202.
+Resend flow (`EmailVerificationService.ResendAsync`): normalised email from `EmailNormalizer.Normalize`; find the user; return silently if none or already verified; begin a transaction and take a per-account advisory lock, so simultaneous requests queue one email (SEC-46); return silently if any token has `created_at` newer than now minus the cooldown; otherwise `Issue(...)` and save and commit (token row and outbox row in one transaction). If the account was removed meanwhile (a withdrawn invitation), the foreign key fails, nothing is saved and the answer is still 202.
 
 Data:
 
@@ -277,8 +278,9 @@ Rules:
 - The person must have a password, a verified email, and at least one non-disabled membership (or none at all).
 - A wrong password, an unknown email, an account with no password yet and a locked account all give the **same** 401 `invalid_credentials`. The answer takes about the same time in each case because an unknown or locked account still performs one password hash check (`DummyHash`).
 - Only after the password is correct does the service tell the person why they cannot log in: 403 `account_disabled` or 403 `email_not_verified`.
-- "Disabled" means the person has at least one membership and **all** of them are `Disabled` (`AccountAccess.IsDisabled`). One disabled membership among active ones does not block login.
-- A person with no memberships at all is not "disabled" and can log in.
+- "Disabled" means the person has at least one accepted membership and **all** accepted ones are `Disabled` (`AccountAccess.IsDisabled`). One disabled membership among active ones does not block login.
+- An invitation nobody accepted never counts, whether it is still `Invited` or has been `Disabled` (SEC-34). It cannot block a person, and a pending one does not let a removed person sign in.
+- A person with no accepted membership at all is not "disabled" and can log in.
 - The access token lasts **15 minutes** (`expiresIn` is 900), the refresh token **30 days**.
 - Every response from the endpoint is sent with `Cache-Control: no-store` (set after validation passes).
 - The endpoint is limited to **20 requests per IP per minute** (see section 4).
@@ -294,12 +296,12 @@ Flow (`LoginService.LoginAsync`):
 1. The endpoint rejects a blank email or an empty password with 400, then calls `EmailNormalizer.Normalize` on the email.
 2. Look up the user by `email`. If there is no user, or `password_hash` is null: run `VerifyHashedPassword` against `DummyHash`, record `auth.login.failed` with detail `unknown_account` (actor `Anonymous`, the email is not recorded) and return `InvalidCredentials`.
 3. If `locked_until > now`: run the dummy hash check, record `auth.login.failed` with detail `account_locked` and return `InvalidCredentials`. The attempt is not counted.
-4. Verify the password with `IPasswordHasher<User>`. On failure call `RegisterFailureAsync` (section 4) and return `InvalidCredentials`.
+4. Verify the password with `IPasswordHasher<User>`. On failure call `RegisterFailureAsync` (section 4), which counts it only if no lock has started and the password is unchanged, and return `InvalidCredentials`.
 5. On success, begin a transaction, lock the user row (`LockUserAsync`, see [Refresh tokens](#refresh-tokens)) and read `password_hash`, `failed_login_count` and `locked_until` again. The steps below run under that lock and each one commits.
 6. If `locked_until > now`, wrong passwords locked the account while this one was being checked (SEC-18): record `auth.login.failed` detail `account_locked` and return `InvalidCredentials`. The lock stays.
 7. If `password_hash` is no longer the one checked in step 4, the password was reset in the meantime: record `auth.login.failed` detail `password_changed` and return `InvalidCredentials`. The attempt is not counted towards a lock.
 8. If `failed_login_count > 0` or `locked_until` is set, reset them to 0 and null with one `UPDATE`.
-9. Load memberships with `db.ListMembershipsAsync` (`src/AuthService.Api/Features/Accounts/MembershipSummary.cs`: all statuses, ordered by tenant name then id). If `AccountAccess.IsDisabled(...)`: audit `auth.login.failed` detail `account_disabled`, return `AccountDisabled` (403). If `email_verified_at` is null: audit `auth.login.failed` detail `email_not_verified`, return `EmailNotVerified` (403).
+9. Load memberships with `db.ListMembershipsAsync` (`src/AuthService.Api/Features/Accounts/MembershipSummary.cs`: all statuses, ordered by tenant name then id). If `AccountAccess.IsDisabled(...)` on the accepted memberships (`db.ListAcceptedStatusesAsync`): audit `auth.login.failed` detail `account_disabled`, return `AccountDisabled` (403). If `email_verified_at` is null: audit `auth.login.failed` detail `email_not_verified`, return `EmailNotVerified` (403).
 10. `IdentityTokenService.CreateAccessToken(user.Id, now)` and `CreateRefreshToken(user.Id, now)` (new family). Add the refresh token row, record `auth.login.succeeded`, `SaveChangesAsync`, commit.
 
 Data:
@@ -333,7 +335,7 @@ What the caller sees:
 |---|---|---|
 | Blank email or empty password | 400 | none (`errors` keys `Email`, `Password`) |
 | Wrong password, unknown email, no password set, locked account | 401 | `invalid_credentials` ("The email or password is incorrect.") |
-| Right password, every membership disabled | 403 | `account_disabled` |
+| Right password, every accepted membership disabled | 403 | `account_disabled` |
 | Right password, email not verified | 403 | `email_not_verified` |
 | Over the per-IP limit | 429 | `rate_limited`, `Retry-After` set |
 | Rate-limit store unreachable | 503 | `rate_limit_unavailable` |
@@ -361,7 +363,7 @@ Likely production causes and how to confirm:
 | Person never set a password (invitation not accepted) | `password_hash IS NULL` on the user; audit detail `unknown_account` with the user's id absent (actor is anonymous). |
 | Wrong environment or restored database | Compare `users` with expectations; check which `ConnectionStrings__AuthDb` the instance uses. |
 | 403 `email_not_verified` after a reset | Only if the reset was done before AUTH-266 was deployed: `email_verified_at` is null; the person needs resend (section 2). |
-| 403 `account_disabled` | `SELECT t.name, m.status FROM tenant_memberships m JOIN tenants t ON t.id = m.tenant_id WHERE m.user_id = '<user id>';` All `Disabled`. |
+| 403 `account_disabled` | `SELECT t.name, m.status FROM tenant_memberships m JOIN tenants t ON t.id = m.tenant_id WHERE m.user_id = '<user id>';` All accepted ones `Disabled` (one with an unused invitation was never accepted). |
 | Many 429s | Section 4. |
 | 500 on login right after a deploy | Migrations not applied (they are never applied on startup, ADR 0003). Check the application log for a missing-column error. |
 
@@ -401,12 +403,12 @@ Rules:
 | `POST /api/auth/login` | None | `LoginEndpoints.LoginAsync` | `LoginService.RegisterFailureAsync` | Counts a wrong password and locks on the limit. |
 | (middleware, every limited endpoint) | n/a | `SharedRateLimitMiddleware.InvokeAsync` (`src/AuthService.Api/RateLimiting/SharedRateLimit.cs`) | `RateLimitPolicies.Resolve`, `IRateLimitStore.HitAsync` | Counts the request under a key made of the policy name `login` and the client IP address (IPv6: its /64), and answers 429 or 503 before the handler runs. |
 
-Per-account flow (`LoginService.RegisterFailureAsync`):
+Per-account flow (`LoginService.RegisterFailureAsync`), all in one transaction (SEC-40). It does not stop if the caller hangs up:
 
-1. One `UPDATE users` sets `failed_login_count` to `0` if `failed_login_count + 1 >= MaxFailedAttempts`, otherwise `+ 1`, and in the same statement sets `locked_until` to `now + LockoutMinutes` when the limit is reached. Doing both in SQL means simultaneous wrong passwords cannot be miscounted.
-2. Read `locked_until` back. Because PostgreSQL stores microseconds and .NET keeps finer ticks, the code compares with a tolerance of 1 ms to decide whether this call started a lock.
-3. Always record `auth.login.failed` (detail `wrong_password`) and count the metric. If a lock started, also record `auth.account.locked` (detail `too_many_failed_logins`) and log the warning below.
-4. `SaveChangesAsync`.
+1. Lock the user row (`LockUserAsync`) and read `password_hash`, `failed_login_count` and `locked_until` again. Simultaneous wrong passwords take turns here, so they cannot be miscounted.
+2. If `locked_until > now`, record `auth.login.failed` detail `account_locked`; if `password_hash` is no longer the one checked, detail `password_changed`. Either way commit and stop: nothing is counted. A right password refused for the same reasons takes these same steps.
+3. Otherwise one `UPDATE users` adds one to `failed_login_count`, or at `MaxFailedAttempts` sets it to `0` and `locked_until` to `now + LockoutMinutes`.
+4. Record `auth.login.failed` (detail `wrong_password`) and count the metric. If a lock started, also record `auth.account.locked` (detail `too_many_failed_logins`). Save and commit, then log the warning below.
 
 Per-IP flow: `SharedRateLimitMiddleware` runs after authentication and before authorization (`Program.cs`). It reads the endpoint's `SharedRateLimitMetadata`, builds the key from the policy name and `HttpContext.Connection.RemoteIpAddress` (an IPv6 address counts as its /64, see [05](05-platform-and-cross-cutting.md#rate-limiting)), and calls `PostgresRateLimitStore.HitAsync`, which does one `INSERT ... ON CONFLICT DO UPDATE` on `rate_limit_counters` (column `key_hash` is a SHA-256 of the key, so the address is not stored).
 
@@ -459,7 +461,7 @@ Likely production causes and how to confirm:
 ### Decisions and open questions
 
 - Locking counts consecutive wrong passwords for real accounts only. Unknown emails are not counted, so the lock state is never created for addresses that do not exist and cannot be used to test existence.
-- Counting is one atomic SQL statement; there is no read-modify-write race.
+- Counting reads the count and then writes it (SEC-40). That is safe only because the user row is locked first (`LockUserAsync`, see the lock order under [Refresh tokens](#refresh-tokens)): without the lock, simultaneous wrong passwords could be miscounted and slip past the limit.
 - A locked attempt still costs a password hash so response time does not reveal the lock.
 - **Risk:** targeted lock-out (above) is a denial-of-service against any known customer email. The per-IP limit does not help against a distributed attacker. Review whether to add an unlock path for support and some per-account backoff other than a fixed 15 minutes.
 - **Risk:** the per-IP limit protects nothing if `Auth:Proxy` is not set behind a proxy. It becomes a global limit of 20 logins per minute for the whole customer base.
@@ -484,7 +486,7 @@ Rules:
 - Presenting a token that has already been revoked, whatever the reason, revokes the whole family and records `auth.refresh_token.reuse_detected`.
 - Different logins (devices) are different families. A replay on one device does not end the others (`TEN03_ReplayOnOneLoginDoesNotEndTheSessionOnAnotherDevice`).
 - Unknown, expired, revoked and replayed tokens all get the same 401 `invalid_refresh_token`.
-- A person whose every membership is disabled gets 403 `account_disabled`, so removing someone's access also ends their ability to renew a session.
+- A person whose every accepted membership is disabled gets 403 `account_disabled`, so removing someone's access also ends their ability to renew a session.
 - Refresh does not check the email-verified flag or the lock (`locked_until`).
 - Revocation: logout revokes the family (section 6); a password reset revokes every token of the person (section 8).
 - Ending sessions also ends one that is being created (AUTH-288). Every flow that issues or revokes a refresh token locks the person's row first, so a reset, logout or replay waits for a refresh or sign-in in progress and then revokes its token too (`SessionRevocationRaceTests`).
@@ -501,16 +503,17 @@ Flow (`RefreshService.RefreshAsync`):
 1. Hash the token (`IdentityTokenService.Hash`, which calls `SecretToken.Hash`) and find the row by `token_hash`. None gives `InvalidRefreshToken`.
 2. If `revoked_at` is set: begin a transaction, lock the user row (skipped when the family has no unrevoked token left, `HasUnrevokedRefreshTokenAsync`), `EndReusedFamilyAsync` (`db.RevokeRefreshTokenFamilyAsync` in `src/AuthService.Api/Tokens/RefreshTokenExtensions.cs`, and audit `auth.refresh_token.reuse_detected`, actor `User`), commit, return `InvalidRefreshToken`.
 3. If `expires_at <= now`: return `InvalidRefreshToken` (family is not revoked, nothing is audited).
-4. Load the person's membership statuses. If `AccountAccess.IsDisabled(...)`: return `AccountDisabled`. The token is left untouched.
+4. Load the statuses of the memberships the person accepted (`db.ListAcceptedStatusesAsync`). If `AccountAccess.IsDisabled(...)`: return `AccountDisabled`. The token is left untouched.
 5. Begin a transaction, lock the user row and claim the token with one conditional `UPDATE ... SET revoked_at = now WHERE id = ... AND revoked_at IS NULL`. If zero rows changed (a concurrent request, a reset or a logout got there first), revoke the family and audit reuse in the same transaction, commit, return `InvalidRefreshToken`.
 6. `tokens.CreateRefreshToken(userId, familyId, now)`, add it, `SaveChangesAsync`, commit.
 7. `tokens.CreateAccessToken(userId, now)` and return.
 
-**Lock order (AUTH-288).** `LockUserAsync` runs `SELECT 1 FROM users WHERE id = ... FOR NO KEY UPDATE`. It is taken before any other row lock by the four flows below, and each takes only one user's lock, so they cannot deadlock with each other. A new flow that issues or revokes refresh tokens must do the same. `NO KEY` does not block inserts that only reference the user (a new reset link, for example). Email verification takes the same lock before its token. Withdrawing an invitation takes the full `FOR UPDATE` on the person it may remove, to block those inserts too (part 2).
+**Lock order (AUTH-288).** `LockUserAsync` runs `SELECT 1 FROM users WHERE id = ... FOR NO KEY UPDATE`. It is taken before any other row lock by the flows below, and each takes only one user's lock, so they cannot deadlock with each other. A new flow that issues or revokes refresh tokens must do the same. `NO KEY` does not block inserts that only reference the user (a new reset link, for example). Email verification takes the same lock before its token. Withdrawing an invitation takes the full `FOR UPDATE` on the person it may remove, to block those inserts too (part 2).
 
 | Flow | Locks, in order |
 |---|---|
 | Sign-in | user row, then inserts the refresh token |
+| Wrong password (SEC-40; issues no token) | user row, then updates that row (unless refused) and inserts the audit entries |
 | Refresh, and replay of a spent token | user row, then the family's refresh token rows |
 | Logout | user row, then the family's refresh token rows |
 | Password reset | user row, then the reset link, the person's refresh token rows and their other reset links |
@@ -538,7 +541,7 @@ What the caller sees:
 |---|---|---|
 | Missing token | 400 | none (`errors` key `RefreshToken`) |
 | Unknown, expired, revoked, replayed or lost-race token | 401 | `invalid_refresh_token` ("The refresh token is invalid, expired or has already been used.") |
-| Every membership disabled | 403 | `account_disabled` |
+| Every accepted membership disabled | 403 | `account_disabled` |
 
 Logged and audited:
 
@@ -740,16 +743,16 @@ Rules:
 | `POST /api/auth/password/forgot` | None; shared rate limit policy `password-forgot` | `PasswordResetEndpoints.ForgotAsync` (`src/AuthService.Api/Features/PasswordReset/PasswordResetEndpoints.cs`) | `PasswordResetService.RequestAsync` | Body `{ "email" }`. Always 202 with "If that email belongs to an account, a password reset link has been sent." |
 | `POST /api/auth/password/reset` | None; shared rate limit policy `password-reset`, with its own counter | `PasswordResetEndpoints.ResetAsync` | `PasswordResetService.ResetAsync` | Body `{ "token", "newPassword" }`. 200 `{ "reset": true }`. |
 
-Request flow (`RequestAsync`): find the user by normalised email (none: return); return if a `password_reset_tokens` row for the user has `created_at` newer than the cooldown; create a token with `SecretToken.NewValue()`; add a `PasswordResetToken` (hash only, `expires_at = now + TokenMinutes`) and enqueue `EmailTemplate.PasswordReset` with the raw token in the outbox; one `SaveChangesAsync`. It applies to every account, including unverified ones and people with no password yet. If the account was removed meanwhile (a withdrawn invitation), the foreign key fails, nothing is saved and the answer is still 202.
+Request flow (`RequestAsync`): find the user by normalised email (none: return); begin a transaction and take a per-account advisory lock, so simultaneous requests queue one email (SEC-46); return if a `password_reset_tokens` row for the user has `created_at` newer than the cooldown; create a token with `SecretToken.NewValue()`; add a `PasswordResetToken` (hash only, `expires_at = now + TokenMinutes`) and enqueue `EmailTemplate.PasswordReset` with the raw token in the outbox; one `SaveChangesAsync`, commit. It applies to every account, including unverified ones and people with no password yet. If the account was removed meanwhile (a withdrawn invitation), the foreign key fails, nothing is saved and the answer is still 202.
 
 Reset flow (`ResetAsync`):
 
 1. Endpoint validates `Token` present and `PasswordPolicy.Validate(newPassword)`. Failure gives 400 and nothing is consumed.
 2. Hash the token, look it up. Unknown, `used_at` set or `expires_at <= now` gives `InvalidOrExpired`.
 3. Load the user (gone, because an invitation was just withdrawn: `InvalidOrExpired`) and compute the new hash **before** the transaction (the hash is slow).
-4. Begin a transaction and lock the user row (see [Refresh tokens](#refresh-tokens)). Claim the link with one conditional `UPDATE ... WHERE used_at IS NULL AND expires_at > now`; zero rows gives `InvalidOrExpired` (simultaneous use of the same link).
+4. Begin a transaction and lock the user row (see [Refresh tokens](#refresh-tokens)). Claim the link with one conditional `UPDATE ... WHERE used_at IS NULL AND expires_at > now`; zero rows gives `InvalidOrExpired` (simultaneous use of the same link). Then read the user row again, so a lockout that started while the new password was hashed is cleared too (SEC-24).
 5. Set `password_hash`, `failed_login_count = 0`, `locked_until = null`. Record `auth.password_reset.completed`. `SaveChangesAsync`.
-6. `RevokeAllRefreshTokensAsync(user.Id, now)`; mark other unused reset tokens used; commit.
+6. `RevokeAllRefreshTokensAsync(user.Id, now)` (every token that is unexpired, or expired less than an hour ago; older ones are left to cleanup, SEC-24); mark other unused reset tokens used; commit.
 7. Log information: "Password reset completed for account {UserId}; all its sessions were revoked."
 
 Data: `password_reset_tokens` (entity `PasswordResetToken`): `id`, `user_id`, `token_hash` (unique), `created_at`, `expires_at`, `used_at`; index on (`user_id`, `created_at`). Also `users`, `refresh_tokens`, `email_outbox`, `audit_entries`. Rows in `password_reset_tokens` are never purged.
@@ -946,7 +949,7 @@ Background workers: `SigningKeyWorker` (interval `Auth:Tokens:SigningKeyRefreshS
 | `Auth:Tokens:SigningKeyRotationDays` (`Auth__Tokens__SigningKeyRotationDays`) | 90 | `IdentityTokenOptions` | How long a key signs. |
 | `Auth:Tokens:SigningKeyPrePublishHours` (`Auth__Tokens__SigningKeyPrePublishHours`) | 24 | `IdentityTokenOptions` | New key is published this long before it signs. |
 | `Auth:Tokens:SigningKeyPostRetireHours` (`Auth__Tokens__SigningKeyPostRetireHours`) | 24 | `IdentityTokenOptions` | A retired key still validates for this long. |
-| `Auth:Tokens:SigningKeyRefreshSeconds` (`Auth__Tokens__SigningKeyRefreshSeconds`) | 60 | `IdentityTokenOptions` | How often each instance reloads keys. |
+| `Auth:Tokens:SigningKeyRefreshSeconds` (`Auth__Tokens__SigningKeyRefreshSeconds`) | 60 | `IdentityTokenOptions` | How often each instance reloads keys. Above 86400 stops startup. |
 | `Auth:Tokens:ServiceTokenMinutes`, `ProductTokenMinutes` | 10, 15 | `IdentityTokenOptions` | Other token kinds; not used by identity tokens. |
 
 The API refuses to start if there is no signing key it can load: `Program.cs` calls `SigningKeyService.RefreshAsync` before serving, so a missing encryption secret or unreachable database stops the deployment rather than the first login.
@@ -996,7 +999,7 @@ Likely production causes and how to confirm:
 | User never received the verification or reset email | Silent 60-second cooldown, outbox `Pending` or `Failed`, dispatcher disabled, provider not configured, sender not verified | `EmailVerificationService.ResendAsync`, `PasswordResetService.RequestAsync`; table `email_outbox`; part 5 | `SELECT status, attempts, last_error FROM email_outbox WHERE to_address = '<email>' ORDER BY created_at DESC;`; `Email__DispatcherEnabled`; token row `created_at`. |
 | A user is locked out and says "invalid credentials" with the right password | Five wrong passwords in a row; `locked_until` in the future | `LoginService.LoginAsync`, `RegisterFailureAsync`; table `users` | `SELECT failed_login_count, locked_until FROM users WHERE email = '<email>';`; audit `auth.account.locked`. A password reset clears it; otherwise wait 15 minutes. |
 | "Invalid credentials" for a correct password and the account is not locked | Person never set a password (invitation pending), different environment, email typo, password typed with or without a space | `LoginService.LoginAsync` (null `password_hash` branch); audit detail `unknown_account` | `password_hash IS NULL`; audit rows; same database as the console uses. |
-| 403 `account_disabled` | All memberships `Disabled` | `AccountAccess.IsDisabled`; `tenant_memberships.status` | Membership query in Login section; re-enable a membership via the member management features. |
+| 403 `account_disabled` | All accepted memberships `Disabled` | `AccountAccess.IsDisabled`, `ListAcceptedStatusesAsync`; `tenant_memberships.status` | Membership query in Login section; re-enable a membership via the member management features. |
 | Users are repeatedly signed out of the console | Concurrent or lost refresh response triggers reuse detection; password reset; refresh token expired; logout elsewhere | `RefreshService.RefreshAsync`; audit `auth.refresh_token.reuse_detected`; table `refresh_tokens` | Bursts of reuse entries for one user; `revoked_at` pattern per family; whether more than one console instance shares a session. |
 | Refresh fails for everyone after a deploy or restore | API now uses another database (hashes unknown) or the migration was not applied | `RefreshService.RefreshAsync`; `ConnectionStrings__AuthDb`; table `refresh_tokens` | Live token count; application log for PostgreSQL errors; migrations (ADR 0003). |
 | Refresh works but the next API call returns 401 `unauthorized` | Issuer changed, signing key changed, clock skew over 30 seconds | `IdentityAuthentication`, `SigningKeyService.GetValidationKeys`; `Auth__Tokens__Issuer` | Decode token: `iss`, `kid`, `exp`; audit `auth.signing_key.rotated`. |
