@@ -749,9 +749,9 @@ Reset flow (`ResetAsync`):
 1. Endpoint validates `Token` present and `PasswordPolicy.Validate(newPassword)`. Failure gives 400 and nothing is consumed.
 2. Hash the token, look it up. Unknown, `used_at` set or `expires_at <= now` gives `InvalidOrExpired`.
 3. Load the user (gone, because an invitation was just withdrawn: `InvalidOrExpired`) and compute the new hash **before** the transaction (the hash is slow).
-4. Begin a transaction and lock the user row (see [Refresh tokens](#refresh-tokens)). Claim the link with one conditional `UPDATE ... WHERE used_at IS NULL AND expires_at > now`; zero rows gives `InvalidOrExpired` (simultaneous use of the same link).
+4. Begin a transaction and lock the user row (see [Refresh tokens](#refresh-tokens)). Claim the link with one conditional `UPDATE ... WHERE used_at IS NULL AND expires_at > now`; zero rows gives `InvalidOrExpired` (simultaneous use of the same link). Then read the user row again, so a lockout that started while the new password was hashed is cleared too (SEC-24).
 5. Set `password_hash`, `failed_login_count = 0`, `locked_until = null`. Record `auth.password_reset.completed`. `SaveChangesAsync`.
-6. `RevokeAllRefreshTokensAsync(user.Id, now)`; mark other unused reset tokens used; commit.
+6. `RevokeAllRefreshTokensAsync(user.Id, now)` (every token that is unexpired, or expired less than an hour ago; older ones are left to cleanup, SEC-24); mark other unused reset tokens used; commit.
 7. Log information: "Password reset completed for account {UserId}; all its sessions were revoked."
 
 Data: `password_reset_tokens` (entity `PasswordResetToken`): `id`, `user_id`, `token_hash` (unique), `created_at`, `expires_at`, `used_at`; index on (`user_id`, `created_at`). Also `users`, `refresh_tokens`, `email_outbox`, `audit_entries`. Rows in `password_reset_tokens` are never purged.
