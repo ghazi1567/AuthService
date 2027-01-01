@@ -1011,7 +1011,7 @@ Only the email and webhook dispatchers, the audit worker and the cleanup worker 
 
 | Kind (metric label) | Removed when | Default |
 |---|---|---|
-| `refresh_tokens` | `expires_at` older than the retention (a revoked token waits too, for reuse detection) | 7 days |
+| `refresh_tokens` | `expires_at` older than the retention (a revoked token waits too, for reuse detection). A retention below 1 day stops startup | 7 days |
 | `email_verification_tokens`, `password_reset_tokens` | `used_at` or `expires_at` older than the retention | 7 days |
 | `email_outbox` | `Sent` with `sent_at`, or `Failed` with `created_at`, older than the retention; `Pending` never | 14 days |
 | `webhook_outbox_delivered` | `Delivered` with `delivered_at` older | 14 days |

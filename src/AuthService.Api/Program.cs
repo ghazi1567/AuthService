@@ -225,6 +225,12 @@ if (app.Services.GetRequiredService<IOptions<AuditOptions>>().Value.Problems().T
     throw new InvalidOperationException(string.Join(" ", auditProblems));
 }
 
+// A refresh-token cleanup retention below a day stops the deployment instead of removing tokens that still work.
+if (app.Services.GetRequiredService<IOptions<CleanupOptions>>().Value.Problems().ToList() is { Count: > 0 } cleanupProblems)
+{
+    throw new InvalidOperationException(string.Join(" ", cleanupProblems));
+}
+
 // Outside the exception handler, so a request that ends in an error is counted with its 500.
 app.UseMiddleware<RequestMetricsMiddleware>();
 app.UseExceptionHandler();
