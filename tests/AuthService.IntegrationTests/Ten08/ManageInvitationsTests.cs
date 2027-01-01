@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using AuthService.Api.Features.Audit;
 using AuthService.Api.Features.BuiltIn;
 using AuthService.Api.Features.Invitations;
+using AuthService.Api.Features.Members;
 using AuthService.Api.Features.Roles;
 using AuthService.Api.Features.Subscriptions;
 using AuthService.Infrastructure.Persistence.Entities;
@@ -533,7 +534,103 @@ public sealed class ManageInvitationsTests(PostgresContainerFixture postgres) : 
         await WithDbAsync(async db => (await db.TenantMemberships.AnyAsync(membership => membership.Id == membershipId, ct)).ShouldBeTrue());
     }
 
+    // ---- SEC-32 (AUTH-321): a Disabled invitation nobody accepted can be withdrawn without enabling it ----
+
+    [Fact]
+    public async Task SEC32_ADisabledNeverAcceptedInvitationIsWithdrawnAndItsLinkNeverWorksAgain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = await WorldAsync(ct);
+        var membershipId = await InviteAsync(t.Owner.OwnerToken, "person@example.com", ct, t.Role, t.Product.Id);
+        var link = await WaitForEmailTokenAsync("person@example.com", Subject);
+        (await SetStatusAsync(t.Owner.OwnerToken, membershipId, "Disabled", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        (await RevokeAsync(t.Owner.OwnerToken, membershipId, ct)).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+
+        (await AcceptAsync(link, ct)).StatusCode.ShouldBe(HttpStatusCode.Gone);
+        await WithDbAsync(async db => (await db.TenantMemberships.AnyAsync(membership => membership.Id == membershipId, ct)).ShouldBeFalse());
+        await InviteAsync(t.Owner.OwnerToken, "person@example.com", ct, t.Role);
+    }
+
+    [Fact]
+    public async Task SEC32_ADisabledMemberWhoHadAcceptedIsStillRefused()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = await WorldAsync(ct);
+        var membershipId = await InviteAsync(t.Owner.OwnerToken, "member@example.com", ct, t.Role);
+        (await AcceptAsync(await WaitForEmailTokenAsync("member@example.com", Subject), ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await SetStatusAsync(t.Owner.OwnerToken, membershipId, "Disabled", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        var refused = await RevokeAsync(t.Owner.OwnerToken, membershipId, ct);
+
+        refused.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        (await ReadProblemAsync(refused, ct)).Code.ShouldBe("invitation_not_pending");
+        await WithDbAsync(async db => (await db.TenantMemberships.AnyAsync(membership => membership.Id == membershipId, ct)).ShouldBeTrue());
+    }
+
+    [Fact]
+    public async Task SEC32_SomeoneWhoWasActiveWithAnUnusedInvitationIsNotWithdrawnOnceDisabled()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = await WorldAsync(ct);
+        var membershipId = await InviteAsync(t.Owner.OwnerToken, "member@example.com", ct, t.Role);
+
+        // The state left by enabling without acceptance, before SEC-08.
+        await WithDbAsync(async db => await db.TenantMemberships.Where(membership => membership.Id == membershipId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(membership => membership.Status, MembershipStatus.Active), ct));
+        (await SetStatusAsync(t.Owner.OwnerToken, membershipId, "Disabled", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        (await RevokeAsync(t.Owner.OwnerToken, membershipId, ct)).StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        await WithDbAsync(async db => (await db.TenantMemberships.AnyAsync(membership => membership.Id == membershipId, ct)).ShouldBeTrue());
+    }
+
+    [Fact]
+    public async Task SEC32_ADisabledOwnersInvitationNeedsAnActiveOwnerAndAnotherTenantsIs404()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = await WorldAsync(ct);
+        var other = await TenantAsync("Other Ltd", "boss@other.com", ct);
+        var inviter = await CreateRoleAsync(t.Owner.OwnerToken, "Full inviter", ct, new RoleGrantInput(BuiltInApplication.Id, "members.invite", "Full"));
+        var inviterToken = await TokenForNewMemberAsync(t, "inviter@acme.com", inviter, ct);
+        var membershipId = await InviteAsync(t.Owner.OwnerToken, "coowner@example.com", ct, await OwnerRoleAsync(t.Owner.Id, ct));
+        (await SetStatusAsync(t.Owner.OwnerToken, membershipId, "Disabled", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        var refused = await RevokeAsync(inviterToken, membershipId, ct);
+
+        refused.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        (await ReadProblemAsync(refused, ct)).Code.ShouldBe("owner_role_restricted");
+        (await RevokeAsync(other.OwnerToken, membershipId, ct)).StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        await WithDbAsync(async db => (await db.TenantMemberships.AnyAsync(membership => membership.Id == membershipId, ct)).ShouldBeTrue());
+        (await RevokeAsync(t.Owner.OwnerToken, membershipId, ct)).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+    }
+
+    [Fact]
+    public async Task SEC32_Concurrency_ADisabledInvitationClosedWhileBeingWithdrawnIsKept()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = await WorldAsync(ct);
+        var membershipId = await InviteAsync(t.Owner.OwnerToken, "person@example.com", ct, t.Role);
+        (await SetStatusAsync(t.Owner.OwnerToken, membershipId, "Disabled", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        // A second connection holds the tenant row, as a status change does, and records that the person has joined.
+        await using var connection = new NpgsqlConnection(Database.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var change = await connection.BeginTransactionAsync(ct);
+        await ExecuteAsync(connection, "SELECT 1 FROM tenants WHERE id = $1 FOR UPDATE", ct, t.Owner.Id);
+        await ExecuteAsync(connection, "UPDATE invitations SET used_at = now() WHERE membership_id = $1", ct, membershipId);
+
+        var revoking = RevokeAsync(t.Owner.OwnerToken, membershipId, ct);
+        await Eventually.UntilAsync(async () => revoking.IsCompleted || await CountWaitingAsync(ct) >= 1, "the withdrawal is waiting for the change");
+        await change.CommitAsync(ct);
+
+        (await revoking).StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        await WithDbAsync(async db => (await db.TenantMemberships.AnyAsync(membership => membership.Id == membershipId, ct)).ShouldBeTrue());
+    }
+
     // ---- helpers ----
+
+    private Task<HttpResponseMessage> SetStatusAsync(string token, Guid membershipId, string status, CancellationToken ct) =>
+        PatchJsonAsync(MemberEndpoints.MemberRouteFor(membershipId), $$"""{"status": "{{status}}"}""", token, ct);
 
     private sealed record World(Tenant Owner, TestProduct Product, Guid Role);
 

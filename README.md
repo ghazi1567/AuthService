@@ -1054,8 +1054,8 @@ whose subscription is Suspended or Cancelled, and one the tenant never used, is 
 - `DELETE /api/auth/tenants/me/invitations/{membershipId}` (`members.invite` at `Full`) **withdraws** an invitation nobody has accepted (**204**):
   the pending membership, its roles, product access and link are removed, so the link stops working (**410**), its seats are free at once, and
   the same address can be invited again. A person who exists only because of the invitation (no password, no other organisation) is removed
-  too. It works on an expired invitation as well. An accepted one is **409** `invitation_not_pending`; another tenant's or an unknown id is
-  **404**. It is audit-logged (`auth.invitation.revoked`, with the membership id).
+  too. It works on an expired invitation, and on a Disabled one that was never accepted. An accepted one is **409**
+  `invitation_not_pending`; another tenant's or an unknown id is **404**. It is audit-logged (`auth.invitation.revoked`, with the membership id).
 - **Seats and expiry.** An invitation that has expired no longer holds a seat: the seat count leaves it out, with no background job
   (decision 0012). It stays in the list, flagged `isExpired`, until it is sent again or withdrawn.
 
@@ -1079,8 +1079,8 @@ exist, is always **404**.
     `no_seat_available`, naming the product(s), and the member stays Disabled. Free a seat or raise the limit, then try again.
   - An **Invited** person becomes Active by accepting the invitation, not by being enabled (**409** `membership_invited`). Disabling
     one only blocks the link while they are Disabled: enabling them again makes the same link work, if it has not expired. To withdraw
-    an invitation for good use `DELETE .../invitations/{membershipId}`, which needs the membership to be Invited (**409**
-    `invitation_not_pending` while Disabled, so enable first).
+    an invitation for good use `DELETE .../invitations/{membershipId}`, which also works while it is Disabled, so there is no need to
+    enable it first.
   - **Owners are protected, as with roles:** only an Owner can disable an Owner (**403** `owner_role_restricted`), and the last
     active Owner cannot be disabled (**409** `last_owner`).
   - Audit-logged (`auth.membership.disabled` / `enabled`, with the membership id).

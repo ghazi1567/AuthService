@@ -248,8 +248,9 @@ public sealed class ManageInvitationsService(
             return new RevokeInvitationResult.NotFound();
         }
 
-        // Pending means Invited with a link that was never used. Expired counts: a stale invitation is exactly what is being cleaned up.
-        var pending = membership.Status == MembershipStatus.Invited
+        // Pending means never accepted: a link that was never used, whether the membership is Invited or has been Disabled since (SEC-32).
+        // Expired counts: a stale invitation is exactly what is being cleaned up.
+        var pending = membership.Status is MembershipStatus.Invited or MembershipStatus.Disabled
             && await db.Invitations.AnyAsync(
                 candidate => candidate.TenantId == tenantId && candidate.MembershipId == membershipId && candidate.UsedAt == null, cancellationToken);
         if (!pending)
