@@ -1,5 +1,6 @@
 using System.Net;
 using AuthService.Infrastructure.Persistence;
+using AuthService.Infrastructure.Persistence.Entities;
 using AuthService.IntegrationTests.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -102,7 +103,9 @@ public sealed class ResetLinkRequestedDuringResetTests(PostgresContainerFixture 
         public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
             DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
         {
-            if (Interlocked.Exchange(ref _armed, 0) == 1)
+            // Only the link request's own save: background workers save too.
+            if (eventData.Context!.ChangeTracker.Entries<PasswordResetToken>().Any(entry => entry.State == EntityState.Added)
+                && Interlocked.Exchange(ref _armed, 0) == 1)
             {
                 _held.SetResult();
                 await _release.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
