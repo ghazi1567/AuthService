@@ -141,9 +141,10 @@ Response shape: `{ "items": [ { id, occurredAt, action, actorType, actorId, tena
 - A **person** is named by `users.display_name`, or by `users.email` when there is no display name.
 - A **product** is named by `applications.name`.
 - `Anonymous` and `System` actors, and any entry with no `actor_id`, have `actorName: null`.
-- **Who may see names.** A platform admin sees every name. A tenant admin sees a person's name **only if that person has a membership in
-  the admin's tenant** (`tenant_memberships` row with the same `tenant_id`, any status). A person from another organisation, or a platform
-  admin acting from outside the tenant, stays `null`, so their email is not disclosed. Product names are shown to both readers.
+- **Who may see names.** A platform admin sees every name. A tenant admin sees a person's name **only if that person has joined the
+  admin's tenant**: an `Active` membership, or a `Disabled` one with no unused invitation (SEC-44, the rule of the member list). A person
+  from another organisation, a platform admin acting from outside the tenant, or someone invited who never accepted stays `null`, so
+  their email is not disclosed. Product names are shown to both readers.
 
 Data:
 
@@ -212,7 +213,7 @@ Likely production causes:
 | Table grows without end | Retention worker disabled, or failing | Look for `The audit retention worker is disabled` or `The audit retention job failed` in the logs; `SELECT min(occurred_at) FROM audit_entries;` |
 | Retention logs `permission denied for function purge_audit_entries` | `db-roles.sql` is from an older release or has not run since the migration | Run this release's `deploy/db-roles.sql`. A restricted role of your own also needs `EXECUTE` on the function |
 | A manual cleanup fails with `audit_entries is append-only: DELETE is not allowed` | The trigger works as designed | Do not drop it; set `auth.audit_purge` inside your own transaction only for a deliberate purge |
-| `actorName` is null for a person you expect | The reader is a tenant admin and the person has no membership in their tenant, or the user row was removed | `SELECT 1 FROM tenant_memberships WHERE tenant_id = '<tenant>' AND user_id = '<actor>';` |
+| `actorName` is null for a person you expect | The reader is a tenant admin and the person has not joined their tenant (no membership, or an invitation never accepted), or the user row was removed | `SELECT m.status, i.used_at FROM tenant_memberships m LEFT JOIN invitations i ON i.membership_id = m.id AND i.tenant_id = m.tenant_id WHERE m.tenant_id = '<tenant>' AND m.user_id = '<actor>';` |
 
 Read-only SQL to trace one person's recent activity:
 
@@ -1063,7 +1064,7 @@ passes each as an environment variable from `deploy/.env` (for example the API's
 | `/health/ready` is `200` but `/metrics` is `404` for the monitoring server | Scraper's address is not in `Observability:AllowedNetworks`, or a proxy is listed so the scraper appears as a client | `ObservabilityOptions.IsAllowed` | The address the API sees (audit `source_ip` of a request from the scraper); the CIDR setting |
 | Audit entries are missing | Event is not audited, the action rolled back, or the write was rejected | `AuditActions`, `audit.Record` call site | `SELECT action, count(*) FROM audit_entries GROUP BY 1;`; look for a `500` at that time |
 | Audit entries show the wrong IP (the proxy's) | `Auth:Proxy` missing or wrong range | `Program.cs` forwarded-headers block; `ProxyOptions` | `SELECT source_ip FROM audit_entries ORDER BY occurred_at DESC LIMIT 5;` |
-| `actorName` is `null` for a person | Tenant admin reading someone with no membership in the tenant, or system/anonymous actor | `AuditPaging.ActorNamesAsync` | `tenant_memberships` for that user and tenant; `actor_type` |
+| `actorName` is `null` for a person | Tenant admin reading someone who has not joined the tenant, or system/anonymous actor | `AuditPaging.ActorNamesAsync` | `tenant_memberships` for that user and tenant; `actor_type` |
 | A worker does not seem to run | Disabled by setting, or crashed in a loop | `EmailDispatcher`, `WebhookDispatcher`, `AuditRetentionWorker`, `DataCleanupWorker`, `RateLimitCleanupWorker`, `SigningKeyWorker` | Log lines `... is disabled`, the `...failed; trying again` errors; effect column in the worker table |
 | A list endpoint returns only 50 rows | Default `limit` is 50; client ignores `next` | `PageQuery` in `Common/Paging.cs` | Look for `next` in the response; pass `limit` up to 200 and the cursor |
 | List endpoint returns `400` with `errors.after` or `errors.before` | Half a cursor, or a cursor not returned by the list | `PageQuery.Problem` | Send both values exactly as returned |
