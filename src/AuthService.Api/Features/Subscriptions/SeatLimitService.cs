@@ -74,6 +74,8 @@ public sealed class SeatLimitService(AuthDbContext db, AuditLog audit, TimeProvi
     public async Task<SetSeatLimitResult> SetAsync(Guid applicationId, Guid tenantId, int? maxSeats, CancellationToken cancellationToken)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.LockSubscriptionAsync(tenantId, applicationId, cancellationToken);
+        var tenantStatus = await db.ReadTenantStatusForShareAsync(tenantId, cancellationToken);
 
         // The product can only reach its own subscriptions: a tenant subscribed to another product is simply not found.
         var subscription = await db.Subscriptions.SingleOrDefaultAsync(
@@ -83,7 +85,7 @@ public sealed class SeatLimitService(AuthDbContext db, AuditLog audit, TimeProvi
             return new SetSeatLimitResult.SubscriptionNotFound();
         }
 
-        if (await db.Tenants.AsNoTracking().AnyAsync(tenant => tenant.Id == tenantId && tenant.Status == TenantStatus.Suspended, cancellationToken))
+        if (tenantStatus == TenantStatus.Suspended)
         {
             return new SetSeatLimitResult.TenantSuspended();
         }
@@ -94,7 +96,6 @@ public sealed class SeatLimitService(AuthDbContext db, AuditLog audit, TimeProvi
             limit => limit.ApplicationId == applicationId && limit.Key == LimitDefinitionValidator.SeatsKey, cancellationToken);
         if (hasSeatsLimit)
         {
-            await db.LockSubscriptionAsync(tenantId, applicationId, cancellationToken);
             await overrides.ApplyOverrideAsync(AuditActor.Product(applicationId), subscription, LimitDefinitionValidator.SeatsKey, maxSeats, SeatsOverrideReason, cancellationToken);
             await db.Entry(subscription).ReloadAsync(cancellationToken);
         }

@@ -7,6 +7,21 @@ namespace AuthService.Api.Features.Subscriptions;
 public static class SubscriptionResponses
 {
     /// <summary>
+    /// The tenant's status, or null if there is no such tenant, under a share lock held to the end of the surrounding transaction: a
+    /// suspension that starts now waits for this change, and one still being saved is waited for (SEC-55). Take it before any row
+    /// lock, as the flows that lock the tenant row for themselves do, but after <see cref="LockSubscriptionAsync"/>: a call queued for its
+    /// turn must not hold the tenant, or overlapping calls could keep a suspension waiting.
+    /// </summary>
+    public static async Task<TenantStatus?> ReadTenantStatusForShareAsync(this AuthDbContext db, Guid tenantId, CancellationToken cancellationToken)
+    {
+        var tenant = await db.Tenants
+            .FromSqlInterpolated($"SELECT * FROM tenants WHERE id = {tenantId} FOR SHARE")
+            .AsNoTracking()
+            .SingleOrDefaultAsync(cancellationToken);
+        return tenant?.Status;
+    }
+
+    /// <summary>
     /// Makes changes to one tenant's subscription to one product take turns, until the surrounding transaction ends. Call it
     /// inside a transaction, before reading the subscription.
     /// </summary>
