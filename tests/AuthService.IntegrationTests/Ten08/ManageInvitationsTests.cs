@@ -533,7 +533,124 @@ public sealed class ManageInvitationsTests(PostgresContainerFixture postgres) : 
         await WithDbAsync(async db => (await db.TenantMemberships.AnyAsync(membership => membership.Id == membershipId, ct)).ShouldBeTrue());
     }
 
+    // ---- SEC-50 (AUTH-366): only an active Owner may resend an Owner's invitation ----
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(8 * 24 * 60)]
+    public async Task SEC50_ANonOwnerCannotResendAnOwnersInvitationAndAnActiveOwnerCan(int minutesLater)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = await WorldAsync(ct);
+        var inviter = await CreateRoleAsync(t.Owner.OwnerToken, "Full inviter", ct, new RoleGrantInput(BuiltInApplication.Id, "members.invite", "Full"));
+        var inviterToken = await TokenForNewMemberAsync(t, "inviter@acme.com", inviter, ct);
+        var membershipId = await InviteAsync(t.Owner.OwnerToken, "coowner@example.com", ct, await OwnerRoleAsync(t.Owner.Id, ct), t.Product.Id);
+        var link = await WaitForEmailTokenAsync("coowner@example.com", Subject);
+        _clock.Advance(TimeSpan.FromMinutes(minutesLater));
+
+        var (hash, expiresAt, lastSentAt) = await StoredLinkAsync(membershipId, ct);
+        var emails = await InvitationEmailsAsync(ct);
+
+        var refused = await ResendAsync(inviterToken, membershipId, ct);
+
+        refused.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        (await ReadProblemAsync(refused, ct)).Code.ShouldBe("owner_role_restricted");
+        (await StoredLinkAsync(membershipId, ct)).ShouldBe((hash, expiresAt, lastSentAt));
+        (await InvitationEmailsAsync(ct)).ShouldBe(emails);
+        await WithDbAsync(async db => (await db.AuditEntries.AnyAsync(entry => entry.Action == AuditActions.InvitationResent, ct)).ShouldBeFalse());
+
+        (await ResendAsync(t.Owner.OwnerToken, membershipId, ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await AcceptAsync(link, ct)).StatusCode.ShouldBe(HttpStatusCode.Gone);
+        (await AcceptAsync(await WaitForEmailTokenAsync("coowner@example.com", Subject, nth: 2), ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task SEC50_AnotherTenantsOwnerInvitationIs404()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = await WorldAsync(ct);
+        var other = await TenantAsync("Other Ltd", "boss@other.com", ct);
+        var theirs = await InviteAsync(other.OwnerToken, "theirs@example.com", ct, await OwnerRoleAsync(other.Id, ct));
+        var inviter = await CreateRoleAsync(t.Owner.OwnerToken, "Full inviter", ct, new RoleGrantInput(BuiltInApplication.Id, "members.invite", "Full"));
+        var inviterToken = await TokenForNewMemberAsync(t, "inviter@acme.com", inviter, ct);
+
+        (await ResendAsync(inviterToken, theirs, ct)).StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        (await ResendAsync(t.Owner.OwnerToken, theirs, ct)).StatusCode.ShouldBe(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task SEC50_Concurrency_AnInvitationMadeAnOwnerWhileBeingResentKeepsItsLink()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = await WorldAsync(ct);
+        var inviter = await CreateRoleAsync(t.Owner.OwnerToken, "Full inviter", ct, new RoleGrantInput(BuiltInApplication.Id, "members.invite", "Full"));
+        var inviterToken = await TokenForNewMemberAsync(t, "inviter@acme.com", inviter, ct);
+        var membershipId = await InviteAsync(t.Owner.OwnerToken, "person@example.com", ct, t.Role);
+        var ownerRole = await OwnerRoleAsync(t.Owner.Id, ct);
+        _clock.Advance(TimeSpan.FromMinutes(2));
+        var stored = await StoredLinkAsync(membershipId, ct);
+
+        // A second connection holds the tenant row, as a role change does, and gives the invited person the Owner role.
+        await using var connection = new NpgsqlConnection(Database.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var roleChange = await connection.BeginTransactionAsync(ct);
+        await ExecuteAsync(connection, "SELECT 1 FROM tenants WHERE id = $1 FOR UPDATE", ct, t.Owner.Id);
+        await ExecuteAsync(connection,
+            "INSERT INTO membership_roles (id, tenant_id, membership_id, role_id, assigned_at) VALUES ($1, $2, $3, $4, now())",
+            ct, Guid.CreateVersion7(), t.Owner.Id, membershipId, ownerRole);
+
+        var resending = ResendAsync(inviterToken, membershipId, ct);
+        await Eventually.UntilAsync(async () => resending.IsCompleted || await CountWaitingAsync(ct) >= 1, "the resend is waiting for the role change");
+        await roleChange.CommitAsync(ct);
+
+        (await resending).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        (await StoredLinkAsync(membershipId, ct)).ShouldBe(stored);
+    }
+
+    [Fact]
+    public async Task SEC50_Concurrency_AnOwnerDisabledWhileResendingAnOwnersInvitationIsRefused()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = await WorldAsync(ct);
+        var membershipId = await InviteAsync(t.Owner.OwnerToken, "coowner@example.com", ct, await OwnerRoleAsync(t.Owner.Id, ct));
+        var callerMembershipId = await OwnerMembershipAsync(t.Owner.Id, ct);
+        _clock.Advance(TimeSpan.FromMinutes(2));
+        var stored = await StoredLinkAsync(membershipId, ct);
+
+        // Nothing here touches the invited membership, so only the tenant lock can make the resend wait.
+        await using var connection = new NpgsqlConnection(Database.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var statusChange = await connection.BeginTransactionAsync(ct);
+        await ExecuteAsync(connection, "SELECT 1 FROM tenants WHERE id = $1 FOR UPDATE", ct, t.Owner.Id);
+        await ExecuteAsync(connection, "UPDATE tenant_memberships SET status = 'Disabled' WHERE id = $1", ct, callerMembershipId);
+
+        var resending = ResendAsync(t.Owner.OwnerToken, membershipId, ct);
+        await Eventually.UntilAsync(async () => resending.IsCompleted || await CountWaitingAsync(ct) >= 1, "the resend is waiting for the status change");
+        await statusChange.CommitAsync(ct);
+
+        (await resending).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        (await StoredLinkAsync(membershipId, ct)).ShouldBe(stored);
+    }
+
     // ---- helpers ----
+
+    private async Task<(string Hash, DateTimeOffset ExpiresAt, DateTimeOffset LastSentAt)> StoredLinkAsync(Guid membershipId, CancellationToken ct)
+    {
+        (string, DateTimeOffset, DateTimeOffset) link = default;
+        await WithDbAsync(async db =>
+        {
+            var invitation = await db.Invitations.AsNoTracking().SingleAsync(candidate => candidate.MembershipId == membershipId, ct);
+            link = (invitation.TokenHash, invitation.ExpiresAt, invitation.LastSentAt);
+        });
+        return link;
+    }
+
+    private async Task<int> InvitationEmailsAsync(CancellationToken ct)
+    {
+        var count = 0;
+        await WithDbAsync(async db => count = await db.EmailOutbox.CountAsync(message => message.Template == EmailTemplate.Invitation, ct));
+        return count;
+    }
 
     private sealed record World(Tenant Owner, TestProduct Product, Guid Role);
 
