@@ -56,7 +56,7 @@ public sealed class PasswordResetPageTests
         var html = await ForgotAsync(factory, " anna@acme.com ");
 
         html.ShouldContain("Check your email");
-        html.ShouldContain("If an account exists for anna@acme.com, we&#x27;ve sent a link to reset your password. The link works for 1 hour.");
+        html.ShouldContain("If an account exists for anna@acme.com, we&#x27;ve sent a link to reset your password. The link is time-limited, and the email says how long it works.");
         html.ShouldContain("""data-countdown="60" """.TrimEnd());
         body.ShouldBe("""{"email":"anna@acme.com"}""");
         api.Requests.ShouldHaveSingleItem().RequestUri!.AbsolutePath.ShouldBe("/api/auth/password/forgot");

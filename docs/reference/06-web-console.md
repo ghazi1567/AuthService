@@ -302,11 +302,11 @@ Invalid session settings stop the app at start (`ValidateDataAnnotations().Valid
 These are the pages a person uses before they are signed in. All use the `AuthLayout` shell and are rendered on the server.
 
 - **Sign-up (`/signup`).** A new person gives their full name, organisation name, work email and password. The API creates the
-  organisation and the account and emails a verification link. The page then says "Check your email" (the link works for 24 hours,
-  page text) with a resend button.
+  organisation and the account and emails a verification link. The page then says "Check your email", that
+  the link is time-limited and that the email says how long it works, with a resend button.
 - **Sign-in (`/login`).** Email, password, and "Keep me signed in".
 - **Verify email (`/verify-email`).** The page the verification email opens.
-- **Forgot and reset password (`/forgot-password`, `/reset-password`).** Ask for a link (works for 1 hour, page text), then choose a new
+- **Forgot and reset password (`/forgot-password`, `/reset-password`).** Ask for a link (time-limited; the email says how long), then choose a new
   password. A reset signs the person out everywhere else (page text).
 - **Accept invitation (`/accept-invitation`).** A new person chooses a password and joins. A person who already has an account accepts
   while signed in.
@@ -441,8 +441,8 @@ re-runs on Blazor's `enhancedload` event.
   - *No email arrives.* Not a web problem: check `email_outbox` and the email worker (notifications part). Read-only SQL:
     `select status, count(*), min(created_at) from email_outbox group by status;`
   - *The link opens the wrong site or a 404.* `Email__PublicBaseUrl` on the API is wrong or missing the web console's address.
-  - *"This link can't be used" for a fresh link.* The link was already used, expired (24 hours verification, 1 hour reset, per page
-    text; the invitation lifetime is the API's), or the person reloaded after `app.js` removed the token.
+  - *"This link can't be used" for a fresh link.* The link was already used, expired (the lifetimes are the API's settings, and
+    each email states its own), or the person reloaded after `app.js` removed the token.
   - *Everyone sees "Too many attempts" at sign-in.* The API sees one address; see the proxy trust rows above.
   - *"We couldn't sign you in" for everyone.* The API is unreachable from the web container (`AuthService__Api__BaseUrl`), or it answers
     with a code the page does not know (for example a 5xx via the proxy).
@@ -464,8 +464,8 @@ re-runs on Blazor's `enhancedload` event.
 - The README's web console section is partly out of date (it says the other auth screens, the consoles, the picker and the container
   image are "not yet" built, that the tenant and platform shells are "still empty", and that accept-invitation success "leads to `/`
   until the organisation picker exists"). All of those exist in the code. Trust the code.
-- **Assumption (confirm):** the 24-hour and 1-hour link lifetimes quoted on the pages match the API. They are text in the Razor files,
-  not read from the API. Settle by reading the API's verification and reset token lifetimes.
+- The sign-up, verify-email and forgot-password pages state no link lifetime, because the API's lifetimes are settings (part 7). Each email
+  states the lifetime of its own link.
 - The `Fields` lists in `Signup.razor` and the `errors` key names (`NewPassword`, `Password`, `TenantName`) must match the API's
   validation field names exactly, or the reasons are silently dropped and the person sees only the fallback.
 
@@ -1166,8 +1166,6 @@ Other files: `wwwroot/app.js` (see the public pages section), `Properties/launch
 - **Assumption (confirm):** a 401 on the identity token while the web session still looks fresh causes a redirect loop between a page and
   `/login`, because `Login.razor` redirects signed-in visitors on. Triggers: clock difference, signing-key rotation. Settle by reproducing
   with a fake API. (The signed-in session.)
-- **Assumption (confirm):** the 24-hour (verification) and 1-hour (reset) link lifetimes quoted on the pages match the API. They are
-  text in `Signup.razor`, `VerifyEmail.razor` and `ForgotPassword.razor`, not read from the API. (Public pages.)
 - **Assumption (confirm):** some browsers apply `form-action` to a redirect that follows the hand-off post, so a product redirecting to a
   different origin could be blocked. Settle by testing in the target browsers. (Picker and hand-off.)
 - **Assumption (confirm):** the "about 15 minutes" wording on console pages equals `Auth:Tokens:ProductTokenMinutes`. The text is fixed in

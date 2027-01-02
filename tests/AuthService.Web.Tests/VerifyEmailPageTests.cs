@@ -137,7 +137,7 @@ public sealed class VerifyEmailPageTests
         var html = await posted.Content.ReadAsStringAsync(Token);
 
         html.ShouldContain("Check your email");
-        html.ShouldContain("If anna@acme.com belongs to an account that isn&#x27;t verified yet, we&#x27;ve sent a new link. The link works for 24 hours.");
+        html.ShouldContain("If anna@acme.com belongs to an account that isn&#x27;t verified yet, we&#x27;ve sent a new link. The link is time-limited, and the email says how long it works.");
         html.ShouldContain("""data-countdown="60" """.TrimEnd());
         resendBody.ShouldBe("""{"email":"anna@acme.com"}""");
         api.Requests.ShouldHaveSingleItem().RequestUri!.AbsolutePath.ShouldBe("/api/auth/email/verify/resend");
