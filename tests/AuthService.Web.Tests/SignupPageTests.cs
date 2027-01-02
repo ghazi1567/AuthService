@@ -87,7 +87,7 @@ public sealed class SignupPageTests
         var html = await SignUpAsync(factory, With("signup-email", "  anna@acme.com "));
 
         html.ShouldContain("Check your email");
-        html.ShouldContain("If anna@acme.com can be used to create an account, we&#x27;ve sent a link to finish signing up. The link works for 24 hours.");
+        html.ShouldContain("If anna@acme.com can be used to create an account, we&#x27;ve sent a link to finish signing up. The link is time-limited, and the email says how long it works.");
         html.ShouldContain("""data-countdown="60" """.TrimEnd(), customMessage: "resend waits a minute");
         html.ShouldNotContain("a-long-password");
 
